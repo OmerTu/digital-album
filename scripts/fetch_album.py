@@ -1,26 +1,30 @@
 """Fetch photos & videos for an album from Google Photos (shared album link OR signed-in date-range pulls).
 
-Usage (run inside a new album folder, or pass --dest / [dest_dir]):
-  1) Legacy shared album link (public, no sign-in):
+Usage (run inside a new or existing album folder, or pass --dest / [dest_dir]):
+  1) Shared album link (public, no sign-in):
        python3 fetch_album.py "https://photos.app.goo.gl/XXXX" [dest_dir]
        python3 fetch_album.py "https://photos.app.goo.gl/XXXX" --starred favs.json
+       python3 fetch_album.py "https://photos.app.goo.gl/XXXX" --favorites-link "https://photos.app.goo.gl/FAVS"
+       python3 fetch_album.py "https://photos.app.goo.gl/XXXX" --sync    # append new items without renumbering
+       python3 fetch_album.py "https://photos.app.goo.gl/XXXX" --fresh   # force a clean renumber from scratch
 
-  2) Phase 2 date-range intake from 1 or 2 signed-in Google Photos accounts (no Drive folders needed):
+  2) Date-range intake from 1 or 2 signed-in Google Photos accounts (no Drive folders needed):
        # Pull JSON manifests in Chrome using scripts/gphotos_pull.js (Partner Sharing or 2 accounts):
        python3 fetch_album.py --sources sources/me.json sources/wife.json --start 2026-07-10 --end 2026-07-24
        python3 fetch_album.py --from-dir sources/ --start 2026-07-10 --end 2026-07-24
+       # Re-running in an existing album folder automatically syncs stably (preserves #n, appends new as max_n+1..)!
 
   3) Rescue any false-positive item from quarantine:
        python3 fetch_album.py --rescue Q002 Q007
 
 Writes:
-  - items.json                (numbered 1..N in camera-time order, with gp_starred, account, geo, quality stats)
+  - items.json                (numbered 1..N by camera time on initial fetch; preserved stably on --sync)
   - raw_items.json            (raw metadata archive for reference)
   - dedup_report.json         (cross-phone / cross-account duplicate resolution log keeping higher-res originals)
   - quarantined.json          (unrelated WhatsApp / screenshot / off-trip GPS items held safely out of review)
   - thumbs/NNN.jpg            (600 px previews)
   - thumbs_quarantined/qNNN.jpg (previews for quarantined items)
-  - sheets/sheet_AAA-BBB.jpg  (20 numbered photos per sheet with ★ Starred, Video & warning badges)
+  - sheets/sheet_AAA-BBB.jpg  (20 numbered photos per sheet with ★ Starred, Video & warning badges; sheet_new_* on sync)
   - sheets/quarantined_01.jpg (quick-glance contact sheet of filtered WhatsApp/off-trip items)
 """
 from __future__ import annotations
@@ -1113,6 +1117,81 @@ def shlex_quote(s: str) -> str:
     return "'" + s.replace("'", "'\"'\"'") + "'"
 
 
+def apply_favorites_link(
+    valid_items: list[dict[str, Any]],
+    thumb_paths: dict[str, str],
+    fav_source: str,
+    cookies: str | None = None,
+) -> int:
+    """Tag gp_starred=True by matching against a public Favorites shared album URL (or local JSON export)
+    using exact item id / dedup_key first, falling back to perceptual dHash + pHash matching."""
+    if os.path.exists(fav_source):
+        doc = json.load(open(fav_source, encoding="utf-8"))
+        fav_items = doc.get("items") if isinstance(doc, dict) else (doc if isinstance(doc, list) else [])
+    else:
+        fav_url = resolve(fav_source)
+        fav_items, _, _ = items_from_share(fav_url)
+
+    if not fav_items:
+        return 0
+
+    by_id = {r["id"]: r for r in valid_items}
+    by_dedup = {r["dedup_key"]: r for r in valid_items if r.get("dedup_key")}
+    matched_ids: set[str] = set()
+    unmatched_favs: list[dict[str, Any]] = []
+
+    def _tag(r: dict[str, Any]) -> None:
+        r["gp_starred"] = True
+        by = list(r.get("gp_starred_by") or [])
+        if "favorites_link" not in by:
+            by.append("favorites_link")
+        r["gp_starred_by"] = by
+        matched_ids.add(r["id"])
+
+    for fi in fav_items:
+        if not isinstance(fi, dict):
+            continue
+        hit = by_id.get(str(fi.get("id") or ""))
+        if hit is None and fi.get("dedup_key"):
+            hit = by_dedup.get(str(fi["dedup_key"]))
+        if hit is not None:
+            _tag(hit)
+        elif fi.get("url") or fi.get("local_path"):
+            unmatched_favs.append(fi)
+
+    # Perceptual dHash + pHash fallback for shared-album copies whose mediaKey differs
+    if unmatched_favs and valid_items:
+        fav_stage = "_favs_stage"
+        fav_thumbs = _download_thumbs(unmatched_favs, fav_stage, cookies=cookies)
+        cand_rows = [r for r in valid_items if r["id"] not in matched_ids and os.path.exists(thumb_paths.get(r["id"], ""))]
+        if cand_rows:
+            cand_dh = np.zeros((len(cand_rows), 128), dtype=np.uint8)
+            cand_ph = np.zeros((len(cand_rows), 64), dtype=np.uint8)
+            for idx, r in enumerate(cand_rows):
+                with Image.open(thumb_paths[r["id"]]) as im:
+                    rgb = im.convert("RGB")
+                    cand_dh[idx] = compute_dhash(rgb)
+                    cand_ph[idx] = compute_phash(rgb)
+            for fi in unmatched_favs:
+                ftp = fav_thumbs.get(str(fi.get("id") or ""), "")
+                if not ftp or not os.path.exists(ftp) or os.path.getsize(ftp) < 200:
+                    continue
+                try:
+                    with Image.open(ftp) as im:
+                        rgb = im.convert("RGB")
+                        fdh = compute_dhash(rgb)
+                        fph = compute_phash(rgb)
+                except Exception:
+                    continue
+                dh_dists = np.sum(cand_dh != fdh, axis=1)
+                best_idx = int(np.argmin(dh_dists))
+                if int(dh_dists[best_idx]) <= 4 and int(np.sum(cand_ph[best_idx] != fph)) <= 4:
+                    _tag(cand_rows[best_idx])
+        shutil.rmtree(fav_stage, ignore_errors=True)
+
+    return len(matched_ids)
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Fetch Google Photos album or dual-account date-range exports.")
     p.add_argument("link", nargs="?", default="", help="Shared Google Photos link (photos.app.goo.gl/... or photos.google.com/share/...)")
@@ -1122,6 +1201,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--start", default="", help="Filter start local date (YYYY-MM-DD, inclusive)")
     p.add_argument("--end", default="", help="Filter end local date (YYYY-MM-DD, inclusive)")
     p.add_argument("--starred", nargs="*", default=[], help="Optional JSON file(s) of Google Photos Favorites (from gphotosPull.pullFavorites)")
+    p.add_argument("--favorites-link", default="", help="Optional public shared Google Photos album URL of Favorites (matched by ID or perceptual dHash)")
+    p.add_argument("--sync", action="store_true", help="Preserve existing photo #n in items.json and append only newly added items (automatic when items.json exists unless --fresh)")
+    p.add_argument("--fresh", action="store_true", help="Force a clean renumber 1..N from scratch even if items.json exists")
     p.add_argument("--dest", default="", help="Destination album folder")
     p.add_argument("--cookies", default="", help="Optional Netscape cookies.txt for authenticated CDN downloads")
     p.add_argument("--no-cross-phone-dedup", action="store_true", help="Skip visual cross-phone duplicate resolution")
@@ -1144,6 +1226,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.from_dir:
         source_files.extend(sorted(os.path.abspath(f) for f in glob.glob(os.path.join(args.from_dir, "*.json"))))
     starred_files = [os.path.abspath(s) for s in (args.starred or [])]
+    fav_link_arg = os.path.abspath(args.favorites_link) if (args.favorites_link and os.path.exists(args.favorites_link)) else args.favorites_link
     cookies_path = os.path.abspath(args.cookies) if args.cookies else None
 
     if dest:
@@ -1169,6 +1252,11 @@ def main(argv: list[str] | None = None) -> None:
             "  python3 fetch_album.py --sources sources/me.json sources/wife.json --start 2026-07-10 --end 2026-07-24\n"
             "  python3 fetch_album.py --rescue Q002"
         )
+
+    existing_rows: list[dict[str, Any]] = []
+    if not args.fresh and os.path.exists("items.json"):
+        existing_rows = json.load(open("items.json", encoding="utf-8"))
+    sync_mode = bool(existing_rows) and not args.fresh
 
     if source_files:
         items = load_source_manifests(source_files, start_date=args.start, end_date=args.end)
@@ -1220,6 +1308,11 @@ def main(argv: list[str] | None = None) -> None:
                 f"cross-phone visual dedup: merged {len(visual_log)} duplicates "
                 f"(kept higher-res originals; {stars_saved} ★ stars preserved)"
             )
+
+    # Optional --favorites-link fallback (matches by ID, dedup_key, or perceptual dHash)
+    if fav_link_arg:
+        fav_cnt = apply_favorites_link(valid_items, thumb_paths, fav_link_arg, cookies=cookies_path)
+        print(f"favorites link: tagged {fav_cnt} ★ items")
 
     all_dedup_log = exact_log + visual_log
     if all_dedup_log or source_files:
@@ -1296,7 +1389,6 @@ def main(argv: list[str] | None = None) -> None:
             f"to rescue any false positive: python3 fetch_album.py --rescue Q001 ..."
         )
     elif run_trip_filter:
-        # Clean up stale quarantine artifacts if a re-run quarantined 0 items
         draw_quarantine_sheets([], out_dir="sheets")
         json.dump(
             {"count": 0, "summary": {}, "trip_clusters": trip_clusters, "items": []},
@@ -1305,46 +1397,175 @@ def main(argv: list[str] | None = None) -> None:
             indent=1,
         )
 
-    # Sort surviving items in camera-time order and number 1..N
     valid_items.sort(key=lambda x: (x["ts"], x["id"]))
     os.makedirs("thumbs", exist_ok=True)
-    for old in glob.glob("thumbs/*.jpg"):
-        os.remove(old)
+    os.makedirs("sheets", exist_ok=True)
 
     rows: list[dict[str, Any]] = []
-    prev_ts: int | None = None
-    for i, r in enumerate(valid_items, start=1):
-        r["n"] = i
-        src_tp = thumb_paths[r["id"]]
-        dst_tp = f"thumbs/{i:03d}.jpg"
-        shutil.copy2(src_tp, dst_tp)
-        r["mp"] = round(r["w"] * r["h"] / 1e6, 1)
-        r["orient"] = "L" if r["w"] > r["h"] * 1.05 else ("P" if r["h"] > r["w"] * 1.05 else "S")
-        r["local"] = local_dt_str(r["ts"], r["tz"])
-        r["gap_min"] = None if prev_ts is None else round((r["ts"] - prev_ts) / 60000)
-        prev_ts = r["ts"]
-        rows.append(r)
+    new_rows: list[dict[str, Any]] = []
+    removed_count = 0
+
+    if sync_mode:
+        # Incremental stable sync: preserve EVERY existing photo's #n by ID, dedup_key, merged_dups, or perceptual dHash
+        by_id: dict[str, dict[str, Any]] = {}
+        by_dedup: dict[str, dict[str, Any]] = {}
+        for er in existing_rows:
+            if er.get("id"):
+                by_id[str(er["id"])] = er
+            if er.get("dedup_key"):
+                by_dedup[str(er["dedup_key"])] = er
+            for md in er.get("merged_dups") or []:
+                if isinstance(md, dict) and md.get("dropped_id"):
+                    by_id[str(md["dropped_id"])] = er
+
+        # Precompute perceptual hashes on existing thumbs for cross-phone sync matching
+        ex_hash_rows: list[dict[str, Any]] = []
+        ex_dh_list: list[np.ndarray] = []
+        ex_ph_list: list[np.ndarray] = []
+        for er in existing_rows:
+            etp = f"thumbs/{int(er['n']):03d}.jpg"
+            if os.path.exists(etp):
+                try:
+                    with Image.open(etp) as im:
+                        rgb = im.convert("RGB")
+                        ex_dh_list.append(compute_dhash(rgb))
+                        ex_ph_list.append(compute_phash(rgb))
+                        ex_hash_rows.append(er)
+                except Exception:
+                    pass
+        ex_dh = np.vstack(ex_dh_list) if ex_dh_list else np.zeros((0, 128), dtype=np.uint8)
+        ex_ph = np.vstack(ex_ph_list) if ex_ph_list else np.zeros((0, 64), dtype=np.uint8)
+
+        next_n = max((int(er["n"]) for er in existing_rows), default=0) + 1
+        seen_existing_ns: set[int] = set()
+
+        for r in valid_items:
+            matched = by_id.get(r["id"])
+            if matched is None and r.get("dedup_key"):
+                matched = by_dedup.get(r["dedup_key"])
+            # Also check any merged_dups dropped_ids on incoming item
+            if matched is None:
+                for md in r.get("merged_dups") or []:
+                    if isinstance(md, dict) and md.get("dropped_id") in by_id:
+                        matched = by_id[str(md["dropped_id"])]
+                        break
+            # Perceptual fallback against existing thumbnails (catches re-shared WhatsApp / cross-phone copy on sync)
+            if matched is None and len(ex_hash_rows) > 0 and os.path.exists(thumb_paths.get(r["id"], "")):
+                try:
+                    with Image.open(thumb_paths[r["id"]]) as im:
+                        rgb = im.convert("RGB")
+                        rdh = compute_dhash(rgb)
+                        rph = compute_phash(rgb)
+                    dh_d = np.sum(ex_dh != rdh, axis=1)
+                    bi = int(np.argmin(dh_d))
+                    if int(dh_d[bi]) <= 4 and int(np.sum(ex_ph[bi] != rph)) <= 3:
+                        cand_er = ex_hash_rows[bi]
+                        if bool(cand_er.get("is_video")) == bool(r.get("is_video")):
+                            matched = cand_er
+                except Exception:
+                    pass
+
+            if matched is not None:
+                seen_existing_ns.add(int(matched["n"]))
+                # Preserve exact #n; upgrade URL/dimensions if incoming is equal or higher res, union ★ stars & GPS
+                in_px = int(r.get("w") or 0) * int(r.get("h") or 0)
+                ex_px = int(matched.get("w") or 0) * int(matched.get("h") or 0)
+                if in_px >= ex_px or r["id"] == matched.get("id"):
+                    matched["url"] = r["url"]
+                    if r.get("share_url"):
+                        matched["share_url"] = r["share_url"]
+                    if r.get("video_url"):
+                        matched["video_url"] = r["video_url"]
+                    if r.get("w") and r.get("h"):
+                        matched["w"], matched["h"] = r["w"], r["h"]
+                        matched["mp"] = round(r["w"] * r["h"] / 1e6, 1)
+                    matched["is_video"] = bool(r.get("is_video"))
+                    if r.get("video_dur_s"):
+                        matched["video_dur_s"] = r["video_dur_s"]
+                if r.get("gp_starred"):
+                    matched["gp_starred"] = True
+                star_by = list(dict.fromkeys(list(matched.get("gp_starred_by") or []) + list(r.get("gp_starred_by") or [])))
+                if star_by:
+                    matched["gp_starred_by"] = star_by
+                if (not matched.get("geo") or matched["geo"].get("lat") is None) and r.get("geo"):
+                    matched["geo"] = r["geo"]
+                if not matched.get("filename") and r.get("filename"):
+                    matched["filename"] = r["filename"]
+                matched.pop("missing_from_album", None)
+                etp = f"thumbs/{int(matched['n']):03d}.jpg"
+                if (not os.path.exists(etp) or os.path.getsize(etp) < 500) and r["id"] in thumb_paths:
+                    shutil.copy2(thumb_paths[r["id"]], etp)
+            else:
+                r["n"] = next_n
+                next_n += 1
+                r["added_in_sync"] = True
+                shutil.copy2(thumb_paths[r["id"]], f"thumbs/{r['n']:03d}.jpg")
+                r["mp"] = round(r["w"] * r["h"] / 1e6, 1)
+                r["orient"] = "L" if r["w"] > r["h"] * 1.05 else ("P" if r["h"] > r["w"] * 1.05 else "S")
+                r["local"] = local_dt_str(r["ts"], r["tz"])
+                new_rows.append(r)
+
+        for er in existing_rows:
+            if int(er["n"]) not in seen_existing_ns:
+                er["missing_from_album"] = True
+                removed_count += 1
+
+        rows = existing_rows + new_rows
+        # Recompute chronological gap_min across all items without changing any item's stable #n
+        prev_ts: int | None = None
+        for r in sorted(rows, key=lambda x: (int(x.get("ts") or 0), int(x["n"]))):
+            r["gap_min"] = None if prev_ts is None else round((int(r.get("ts") or 0) - prev_ts) / 60000)
+            prev_ts = int(r.get("ts") or 0)
+        rows.sort(key=lambda r: int(r["n"]))
+    else:
+        for old in glob.glob("thumbs/*.jpg"):
+            os.remove(old)
+        prev_ts = None
+        for i, r in enumerate(valid_items, start=1):
+            r["n"] = i
+            shutil.copy2(thumb_paths[r["id"]], f"thumbs/{i:03d}.jpg")
+            r["mp"] = round(r["w"] * r["h"] / 1e6, 1)
+            r["orient"] = "L" if r["w"] > r["h"] * 1.05 else ("P" if r["h"] > r["w"] * 1.05 else "S")
+            r["local"] = local_dt_str(r["ts"], r["tz"])
+            r["gap_min"] = None if prev_ts is None else round((r["ts"] - prev_ts) / 60000)
+            prev_ts = r["ts"]
+            rows.append(r)
 
     shutil.rmtree(raw_dir, ignore_errors=True)
     json.dump(rows, open("items.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 
     accounts = sorted({r.get("account", "") for r in rows if r.get("account")})
-    n_sheets = draw_contact_sheets(rows, out_dir="sheets", prefix="sheet", show_account=len(accounts) > 1)
+    if sync_mode:
+        n_new_sheets = draw_contact_sheets(new_rows, out_dir="sheets", prefix="sheet_new", show_account=len(accounts) > 1)
+        if new_rows:
+            print(
+                f"Sync complete: {len(existing_rows)} existing preserved (numbers unchanged), "
+                f"{len(new_rows)} new added (#{new_rows[0]['n']}–#{new_rows[-1]['n']}), "
+                f"{n_new_sheets} new contact sheet(s)"
+                + (f", {removed_count} no longer in source" if removed_count else "")
+            )
+        else:
+            print(
+                f"Sync complete: 0 new items ({len(existing_rows)} existing preserved, URLs & ★ refreshed"
+                + (f", {removed_count} no longer in source" if removed_count else "")
+                + ")"
+            )
+    else:
+        n_sheets = draw_contact_sheets(rows, out_dir="sheets", prefix="sheet", show_account=len(accounts) > 1)
+        days: dict[str, int] = {}
+        for r in rows:
+            days[r["local"][:10]] = days.get(r["local"][:10], 0) + 1
+        n_vids = sum(1 for r in rows if r.get("is_video"))
+        n_photos = len(rows) - n_vids
+        print(
+            f"{len(rows)} items ({n_photos} photos, {n_vids} videos), {len(days)} days, "
+            f"{len(accounts)} account(s) {accounts}, {n_sheets} contact sheets"
+        )
 
-    days: dict[str, int] = {}
-    for r in rows:
-        days[r["local"][:10]] = days.get(r["local"][:10], 0) + 1
-    n_vids = sum(1 for r in rows if r.get("is_video"))
-    n_photos = len(rows) - n_vids
     n_starred = sum(1 for r in rows if r.get("gp_starred"))
     starred_nums = [r["n"] for r in rows if r.get("gp_starred")]
     n_geo = sum(1 for r in rows if r.get("geo") and r["geo"].get("lat") is not None)
     n_flagged = sum(1 for r in rows if r.get("filter_flag"))
-
-    print(
-        f"{len(rows)} items ({n_photos} photos, {n_vids} videos), {len(days)} days, "
-        f"{len(accounts)} account(s) {accounts}, {n_sheets} contact sheets"
-    )
     if n_starred:
         preview = starred_nums[:25]
         suffix = f" ... (+{len(starred_nums) - 25} more)" if len(starred_nums) > 25 else ""

@@ -14,6 +14,13 @@ These rules came from many review rounds on real albums that printed perfectly. 
 - Story beats camera time only for planned exceptions (e.g. an intro spread, a key moment moved one page). Use `ORDER_BEFORE` or `PAGE_CHUNKS` in the config. Never change a photo's actual camera time.
 
 ## Layout & Limits
+- **Album Style Presets (`ALBUM_PRESET`):** Pick the matching preset upfront so the first draft fits the trip's feel without undoing defaults later:
+  - `road_trip`: route map + opening/closing pages + section headers, up to 5 photos/page.
+  - `resort`: clean white background, no route map, no opening/closing fillers, no page titles by default, up to 5 photos/page.
+  - `minimalist`: clean white background, no map/titles/fillers, 1–2 photos/page, generous airy margins (`1.6 cm`).
+- **Synchronized Spread Margins & Symmetric Clean Pages (`ALIGN_SPREAD_MARGINS = True`):**
+  - If *either* page of an open spread has a top QR code or a top page header, both facing pages share the exact same top baseline (`y_top`) so photo edges align cleanly across the gutter.
+  - On clean pages/spreads with neither a header nor a top QR code, top and bottom margins are equal (symmetric vertical centering, `1.2 cm` default or `1.6 cm` in `minimalist`).
 - **Maximum 5 photos per page**: Strictly enforced across all single pages and merged double-page spreads. A page with 6+ photos looks cluttered and cheap; keeping 2–5 photos per page guarantees generous sizing and readability.
 - **Explicit Section Photo Chunks (`PAGE_CHUNKS`)**: For fine-tuned control over which photos appear on each page of a section, configure `PAGE_CHUNKS: dict[str, list[list[int]]]`.
 - **Never crop silently.** Each frame keeps the photo's own shape (portrait stays portrait, 16:9 stays 16:9; at most 5% trim off one side to close a wide gap).

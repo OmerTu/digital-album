@@ -14,6 +14,15 @@ BOOK_PAGE_STEP = 4  # pages are added in steps of this (Lupa desktop software: 4
 BOOK_PAGES = None  # a fixed page count; None = the natural length, rounded up to the step
 
 # ---- defaults; every album overrides these in album_config.py (run the scripts from the album folder) ----
+ALBUM_PRESET: str | None = None  # "road_trip" | "resort" | "minimalist" (None = road_trip defaults)
+TARGET_PAGES: int | None = None  # desired page count upfront (e.g. 48 or 52); build_plan curates to fit on Round 1
+MAX_PHOTOS_PER_PAGE: int | None = None  # None = inherit from preset (5 for road_trip/resort, 2 for minimalist; max 5)
+NO_MAP_PAGE: bool | None = None  # True = skip route map page (default True for resort/minimalist)
+NO_OPENING_PAGE: bool | None = None  # True = skip opening text page (default True for resort/minimalist)
+NO_CLOSING_PAGE: bool | None = None  # True = skip closing text page (default True for resort/minimalist)
+NO_PAGE_TITLES: bool | None = None  # True = hide section page headers across the book
+FIRST_PAGE_HERO: int | None = None  # optional photo # placed as a full-page hero on page 1 (when NO_OPENING_PAGE/NO_MAP_PAGE)
+NO_AUTO_PROMOTE = False  # True = do not auto-promote extra hero pages beyond FORCE_HERO / SPREAD_FORCE
 SECTIONS: list[tuple[str, str, str, list[str]]] = []  # (id, Hebrew title, English name, keywords in the review "place")
 FORCE_SECTION: dict[int, str] = {}
 INTRO_PHOTOS: list[int] = []
@@ -43,25 +52,42 @@ SUGGESTED_CROPS: dict[int, Any] = {}  # optional per-photo crop proposals (never
 APPROVED_CROPS: dict[int, Any] = {}  # crops explicitly approved by the user (applied to layout & print originals)
 GP_STARRED: set[int] = set()  # optional manual additions to Google Photos Starred (★) photo numbers
 PROTECT_GP_STARRED = True  # protect Google Photos Starred (★) items from automatic space cuts
+PRIORITIZE_GP_STARRED: bool | None = None  # optional alias for PROTECT_GP_STARRED
 VIDEO_ANALYSIS_FILE = "video_analysis/video_report.json"  # optional output of analyze_videos.py
 
 
 import os, sys  # noqa: E401
 sys.path.insert(0, os.getcwd())
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from album_config import *  # noqa: F401,F403
 except ImportError:
     sys.exit("album_config.py not found — run from the album folder")
+from album_presets import resolve_preset  # noqa: E402
+_P = resolve_preset(globals())
+EFF_NO_MAP = bool(_P["NO_MAP_PAGE"])
+EFF_NO_OPENING = bool(_P["NO_OPENING_PAGE"])
+EFF_NO_CLOSING = bool(_P["NO_CLOSING_PAGE"])
+EFF_MAX_PER_PAGE = int(_P["MAX_PHOTOS_PER_PAGE"])
 SEC = {s[0]: {"id": s[0], "he": s[1], "en": s[2]} for s in SECTIONS}
 FIRST_SEC, LAST_SEC = SECTIONS[0][0], SECTIONS[-1][0]
 
 
 
 def target_pages(natural: int) -> int:
-    """Book length: BOOK_PAGES if set, else the natural length rounded up to the page step, within min..max."""
-    if BOOK_PAGES:
-        return BOOK_PAGES
+    """Book length: BOOK_PAGES/TARGET_PAGES if set, else the natural length rounded up to the page step, within min..max."""
+    fixed = BOOK_PAGES or TARGET_PAGES
+    if fixed:
+        return min(BOOK_MAX_PAGES, max(BOOK_MIN_PAGES, math.ceil(int(fixed) / BOOK_PAGE_STEP) * BOOK_PAGE_STEP))
     return min(BOOK_MAX_PAGES, max(BOOK_MIN_PAGES, math.ceil(natural / BOOK_PAGE_STEP) * BOOK_PAGE_STEP))
+
+
+def page_limit() -> int:
+    """Upper page cap for automatic space-cutting (honors TARGET_PAGES / BOOK_PAGES upfront, never above BOOK_MAX_PAGES)."""
+    fixed = BOOK_PAGES or TARGET_PAGES
+    if fixed:
+        return min(BOOK_MAX_PAGES, max(BOOK_MIN_PAGES, math.ceil(int(fixed) / BOOK_PAGE_STEP) * BOOK_PAGE_STEP))
+    return BOOK_MAX_PAGES
 
 def load() -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]:
     """Load photo metadata and review notes."""
@@ -132,11 +158,11 @@ def tuning(r: dict[str, Any], fix: str) -> dict[str, int]:
 
 
 def page_split(items: list[dict[str, Any]], per_max: int | None = None) -> list[list[dict[str, Any]]]:
-    """Split a section's regular photos into pages of 2–5 (never more than 5 per page), evenly."""
+    """Split a section's regular photos into pages of up to EFF_MAX_PER_PAGE (never more than 5 per page), evenly."""
     n = len(items)
     if n == 0:
         return []
-    per = min(5, per_max or 5)
+    per = min(5, per_max or EFF_MAX_PER_PAGE)
     pages = max(1, math.ceil(n / per))
     size = [n // pages + (1 if k < n % pages else 0) for k in range(pages)]
     out, i = [], 0
@@ -309,6 +335,8 @@ def build() -> dict[str, Any]:
 
     for n, why in NOTES.items():
         by_n0[n]["note"] = why
+    for r in rows:
+        r["real_cts"] = r["cts"]  # real clock-corrected camera time (never altered by ORDER_BEFORE)
     for a, b in ORDER_BEFORE.items():
         by_n0[a]["cts"] = by_n0[b]["cts"] - 1000
     rows.sort(key=lambda r: r["cts"])
@@ -326,22 +354,34 @@ def build() -> dict[str, Any]:
         return any(r["n"] == n and r["keep"] for r in rows)
 
     def layout(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        pages: list[dict[str, Any]] = []
+        if FIRST_PAGE_HERO and by_keep(FIRST_PAGE_HERO):
+            fp_sec = next((r["sec"] for r in rows if r["n"] == FIRST_PAGE_HERO), FIRST_SEC)
+            pages.append({"kind": "hero", "photos": [FIRST_PAGE_HERO], "sec": fp_sec, "note": "Opening full-page hero"})
         if COVER_ONLY:
-            pages: list[dict[str, Any]] = [
-                {"kind": "map", "photos": [], "sec": FIRST_SEC, "note": "Route map (map/route_map.png)"},
-                ({"kind": "feature", "photos": [OPENING_PHOTO], "sec": FIRST_SEC, "note": "One big photo, room for text around it"}
-                 if OPENING_PHOTO else {"kind": "opening", "photos": [], "sec": FIRST_SEC, "note": "Opening words (editable text page)"}),
-                {"kind": "photos", "photos": DEPARTURE, "sec": FIRST_SEC, "note": "Goodbye to the dog, airport, plane"}]
-            if OPENING_AFTER_DEPARTURE:  # leaving home first, then the big motorhome photo
-                pages[1], pages[2] = pages[2], pages[1]
+            if not EFF_NO_MAP:
+                pages.append({"kind": "map", "photos": [], "sec": FIRST_SEC, "note": "Route map (map/route_map.png)"})
+            front_extra: list[dict[str, Any]] = []
+            if not EFF_NO_OPENING:
+                front_extra.append(
+                    {"kind": "feature", "photos": [OPENING_PHOTO], "sec": FIRST_SEC, "note": "One big photo, room for text around it"}
+                    if OPENING_PHOTO else {"kind": "opening", "photos": [], "sec": FIRST_SEC, "note": "Opening words (editable text page)"}
+                )
+            if DEPARTURE:
+                front_extra.append({"kind": "photos", "photos": DEPARTURE, "sec": FIRST_SEC, "note": "Departure photos"})
+            if OPENING_AFTER_DEPARTURE and len(front_extra) == 2:
+                front_extra[0], front_extra[1] = front_extra[1], front_extra[0]
+            pages.extend(front_extra)
         else:
-            pages = [
-                {"kind": "title", "photos": [COVER] if COVER else [], "sec": FIRST_SEC, "note": "Opening page – one family photo in big scenery"},
-                {"kind": "photos", "photos": DEPARTURE, "sec": FIRST_SEC, "note": "Goodbye to the dog, airport, plane"},
-                {"kind": "map", "photos": [], "sec": FIRST_SEC, "note": "Route map (map/route_map.png)"}]
+            if COVER:
+                pages.append({"kind": "title", "photos": [COVER], "sec": FIRST_SEC, "note": "Opening page – one family photo in big scenery"})
+            if DEPARTURE:
+                pages.append({"kind": "photos", "photos": DEPARTURE, "sec": FIRST_SEC, "note": "Departure photos"})
+            if not EFF_NO_MAP:
+                pages.append({"kind": "map", "photos": [], "sec": FIRST_SEC, "note": "Route map (map/route_map.png)"})
         seq: list[list[dict[str, Any]]] = []
         for r in rows:
-            if r["n"] in INTRO_PHOTOS or not r["keep"] or r["n"] in DEPARTURE or r["n"] == COVER or r["n"] == OPENING_PHOTO \
+            if r["n"] in INTRO_PHOTOS or not r["keep"] or r["n"] in DEPARTURE or r["n"] == COVER or r["n"] == OPENING_PHOTO or r["n"] == FIRST_PAGE_HERO \
                     or any(r["n"] in t["photos"] for t in TEXT_HALF.values()) \
                     or any(r["n"] in v for v in SPREAD_EXTRA.values()):
                 continue
@@ -362,10 +402,11 @@ def build() -> dict[str, Any]:
             if sid in globals().get("PAGE_CHUNKS", {}):
                 grp_by_n = {x["n"]: x for x in grp}
                 chunks = [[grp_by_n[n] for n in ch if n in grp_by_n] for ch in globals()["PAGE_CHUNKS"][sid]]
+                chunks = [c for c in chunks if c]
             else:
                 chunks = page_split(regular, PAGE_MAX.get(sid))
-            # tiny sections (1–2 photos, no hero) share a page with the next tiny section
-            if not heroes and len(regular) <= 2:
+            # tiny sections (1–2 photos, no hero) share a page with the next tiny section (unless minimalist <=2/page)
+            if EFF_MAX_PER_PAGE >= 3 and not heroes and len(regular) <= 2 and sid not in globals().get("PAGE_CHUNKS", {}):
                 pending_small.extend(regular)
                 if len(pending_small) >= 3:
                     pages.append({"kind": "photos", "photos": [x["n"] for x in pending_small],
@@ -373,7 +414,7 @@ def build() -> dict[str, Any]:
                     pending_small = []
                 continue
             if pending_small:
-                if chunks and len(chunks[0]) + len(pending_small) <= 5:
+                if chunks and len(chunks[0]) + len(pending_small) <= min(5, EFF_MAX_PER_PAGE):
                     chunks[0] = pending_small + chunks[0]
                 else:
                     pages.append({"kind": "photos", "photos": [x["n"] for x in pending_small], "sec": pending_small[0]["sec"]})
@@ -417,10 +458,13 @@ def build() -> dict[str, Any]:
                 out.append(dict(pg, half="left"))
             else:
                 out.append(pg)
-        if not globals().get("NO_CLOSING_PAGE", False):
+        if not EFF_NO_CLOSING:
             out.append({"kind": "closing", "photos": [], "sec": LAST_SEC, "note": "Closing page – text & QR to trip videos"})
         if len(out) % 2:
-            out.insert(-1, {"kind": "text", "photos": [], "sec": LAST_SEC, "note": "Short text page"})
+            if not EFF_NO_CLOSING:
+                out.insert(-1, {"kind": "text", "photos": [], "sec": LAST_SEC, "note": "Short text page"})
+            else:
+                out.append({"kind": "text", "photos": [], "sec": LAST_SEC, "note": "Short text page"})
         return out
 
     # Heroes: start from the drone/panorama "must" spreads, then add one only where 6 pages pass without one.
@@ -443,6 +487,8 @@ def build() -> dict[str, Any]:
         )
 
     def pick_heroes() -> list[dict[str, Any]]:
+        if NO_AUTO_PROMOTE or EFF_MAX_PER_PAGE <= 2:
+            return layout(rows)
         for _ in range(60):
             pages = layout(rows)
             last, need = 0, None
@@ -473,6 +519,7 @@ def build() -> dict[str, Any]:
             best["promoted"] = best["n"] not in agent_hero
         return layout(rows)
 
+    cap_pages = page_limit()
     lock = json.load(open(LOCK_FILE)) if LOCK_FILE and os.path.exists(LOCK_FILE) else None
     if lock:  # the reviewed book is frozen: only the user's marks change which photos are in and which are full pages
         lk = {q["n"]: q for q in lock["photos"]}
@@ -490,38 +537,33 @@ def build() -> dict[str, Any]:
             r["hero"] = r["keep"] and ((was and r["n"] not in NO_HERO) or r["n"] in FORCE_HERO or r["n"] in SPREAD_FORCE)
         pages = layout(rows)
         removed = restored = 0
-        if len(pages) > BOOK_MAX_PAGES:
-            print(f"WARNING: locked book has {len(pages)} pages (> {BOOK_MAX_PAGES}) – raise PAGE_MAX for the section that grew")
+        if len(pages) > cap_pages:
+            print(f"WARNING: locked book has {len(pages)} pages (> {cap_pages}) – raise PAGE_MAX for the section that grew")
         while len(pages) < target_pages(len(pages)):
-            pages.insert(-1, {"kind": "text", "photos": [], "sec": LAST_SEC, "note": "Short text page"})
+            pos = -1 if not EFF_NO_CLOSING else len(pages)
+            pages.insert(pos, {"kind": "text", "photos": [], "sec": LAST_SEC, "note": "Short text page"})
         print("locked to", LOCK_FILE)
     else:
         removed = 0
         warned_star_cut = False
-        protect_stars = bool(globals().get("PROTECT_GP_STARRED", True))
+        _prio = globals().get("PRIORITIZE_GP_STARRED")
+        protect_stars = bool(_prio) if _prio is not None else bool(globals().get("PROTECT_GP_STARRED", True))
         pages = pick_heroes()
-        while len(pages) > BOOK_MAX_PAGES:
+        protected = set(INTRO_PHOTOS) | set(DEPARTURE) | set(FORCE_KEEP) | {x for x in (COVER, FIRST_PAGE_HERO, OPENING_PHOTO) if x}
+        while len(pages) > cap_pages:
             counts: dict[str, int] = {}
             for r in rows:
                 if r["keep"]:
                     counts[r["sec"]] = counts.get(r["sec"], 0) + 1
-            base_pool = [
-                r for r in rows
-                if r["keep"] and not r["hero"] and r["n"] not in INTRO_PHOTOS and r["n"] not in DEPARTURE
-                and r["n"] != COVER and r["n"] not in FORCE_KEEP and counts[r["sec"]] > 3
-            ]
+            base_pool = [r for r in rows if r["keep"] and not r["hero"] and r["n"] not in protected and counts[r["sec"]] > 3]
             if not base_pool:
-                base_pool = [
-                    r for r in rows
-                    if r["keep"] and not r["hero"] and r["n"] not in INTRO_PHOTOS and r["n"] not in DEPARTURE
-                    and r["n"] != COVER and r["n"] not in FORCE_KEEP
-                ]
+                base_pool = [r for r in rows if r["keep"] and not r["hero"] and r["n"] not in protected and counts[r["sec"]] > 1]
             if not base_pool:
                 break
             non_star = [r for r in base_pool if not r.get("gp_starred")] if protect_stars else base_pool
             pool = non_star if non_star else base_pool
             if protect_stars and not non_star and not warned_star_cut:
-                print("WARNING: non-starred cut pool exhausted — cutting lowest-ranked ★ GP Starred photos to meet BOOK_MAX_PAGES")
+                print(f"WARNING: non-starred cut pool exhausted — cutting lowest-ranked ★ GP Starred photos to meet cap ({cap_pages} pages)")
                 warned_star_cut = True
             for _ in range(min(3, len(pool))):
                 victim = min(
@@ -546,7 +588,7 @@ def build() -> dict[str, Any]:
                 r.pop("promoted", None)
             pages = pick_heroes()
 
-        # Fill up to target_pages (steps of BOOK_PAGE_STEP) by bringing back ★ GP Starred first, then best cut photos
+        # Book pages are added in steps of BOOK_PAGE_STEP (4): fill up to target_pages bringing back ★ GP Starred first
         restored = 0
         for r in sorted(
             [r for r in rows if r.get("space_cut")],
@@ -564,12 +606,8 @@ def build() -> dict[str, Any]:
                 removed -= 1
                 restored += 1
         pages2 = pick_heroes()
-        while len(pages2) > BOOK_MAX_PAGES:  # new hero pages pushed us over: drop the weakest non-starred kept photo first
-            base_pool = [
-                r for r in rows
-                if r["keep"] and not r["hero"] and r["n"] not in INTRO_PHOTOS and r["n"] not in DEPARTURE
-                and r["n"] != COVER and r["n"] not in FORCE_KEEP
-            ]
+        while len(pages2) > cap_pages:  # new hero pages pushed us over: drop the weakest non-starred kept photo first
+            base_pool = [r for r in rows if r["keep"] and not r["hero"] and r["n"] not in protected]
             if not base_pool:
                 break
             non_star = [r for r in base_pool if not r.get("gp_starred")] if protect_stars else base_pool
@@ -590,7 +628,8 @@ def build() -> dict[str, Any]:
             pages2 = layout(rows)
         pages = pages2
         while len(pages) < target_pages(len(pages)):
-            pages.insert(-1, {"kind": "text", "photos": [], "sec": LAST_SEC, "note": "Short text page"})
+            pos = -1 if not EFF_NO_CLOSING else len(pages)
+            pages.insert(pos, {"kind": "text", "photos": [], "sec": LAST_SEC, "note": "Short text page"})
         print("restored", restored)
 
     page_of: dict[int, int] = {}

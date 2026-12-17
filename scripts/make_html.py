@@ -9,6 +9,7 @@ from html import escape
 import io
 import json
 import os
+import re
 import sys
 from typing import Any
 
@@ -30,6 +31,11 @@ PH_CM: float | None = None
 # config overrides
 LANG = "he"  # title language: "he" (Hebrew) or "en" (English); the book reads right to left either way
 COMPANY = "Picabook"
+ALBUM_PRESET = None
+NO_PAGE_TITLES = None
+NO_MAP_PAGE = None
+QR_DEFAULT_Y = None
+QR_DEFAULT_SIZE = None
 ALBUM_TAB_TITLE = ALBUM_TITLE = "Album plan"
 ALBUM_LINE = ""
 OUTPUT_HTML = "album-plan.html"
@@ -53,7 +59,14 @@ THEME_NOTE = ""
 EDITOR_OFFSET = None
 LUPA_OFFSET = None  # page numbers shown = editor's numbering (0 for Picabook, +1 for Lupa opening-words page)
 sys.path.insert(0, os.getcwd())
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from album_config import *  # noqa: F401,F403,E402
+from album_presets import resolve_preset  # noqa: E402
+_P = resolve_preset(globals())
+EFF_NO_TITLES = bool(_P["NO_PAGE_TITLES"])
+EFF_PAGE_BG_WHITE = bool(_P["PAGE_BG_WHITE"])
+EFF_QR_DEFAULT_Y = float(_P["QR_DEFAULT_Y"])
+EFF_QR_DEFAULT_SIZE = float(_P["QR_DEFAULT_SIZE"])
 _comp_lower = str(globals().get("COMPANY", "Picabook")).lower()
 PW = float(PW) if PW is not None else (29.0 if _comp_lower == "picabook" else 30.0)
 PH_CM = float(globals().get("PH", PH_CM) or 22.0)
@@ -273,14 +286,19 @@ for p in photos:
             "xc": bool(p.get("burst_cross_camera")),
             "best": int(p.get("burst_best") or _bm[0]),
         }
+    _local_str = str(p.get("local") or "")
+    _day_iso = _local_str[:10] if len(_local_str) >= 10 else ""
+    _time_hm = _local_str[11:16] if len(_local_str) >= 16 else ""
+    _is_vid = bool(p.get("is_video") or (p.get("video_dur_s", 0) > 0) or ("video clip" in (p.get("reason") or "").lower()))
     data[str(p["n"])] = {
         "n": p["n"], "o": p["album_order"], "k": p["keep"], "sc": bool(p.get("space_cut")),
         "pl": p["place"], "s": p["scene"], "q": p["quality"], "pg": ("cover" if p["page"] == 0 else p["page"] + OFF if p["page"] else p["page"]), "sec": p["sec"],
         "r": p["out_reason"], "t": _t, "tt": tune_txt(_t), "d": local_date(p["n"]),
+        "day": _day_iso, "tm": _time_hm, "cts": int(p.get("real_cts") or p.get("cts") or p.get("ts") or 0), "vid": _is_vid,
         "fx": p["fix"], "note": p.get("note", ""), "fr": frames.get(p["n"], ""),
         "h": p["n"] in big, "ar": round(p["w"] / p["h"], 3), "mt": mates.get(p["n"], []),
         "u": p.get("url", ""), "su": p.get("share_url", ""),
-        "mp": p.get("mp", 0), "sh": p.get("sharp", 0), "tm": (p.get("local") or "")[11:16],
+        "mp": p.get("mp", 0), "sh": p.get("sharp", 0),
         **({"ac": str(p.get("account") or "")} if multi_account and p.get("account") else {}),
         **({"gs": True, "gsb": _gsb} if _gs else {}),
         **({"bid": _bid, "bm": _bm, "bxc": bool(p.get("burst_cross_camera"))} if (_bid and len(_bm) >= 2) else {}),
@@ -543,7 +561,7 @@ def pcol(page: str, no) -> str:
 
 def page_html(pg: dict[str, Any] | None, side: str, bg: int | None = None) -> str:
     """One album page (PW x PH_CM cm) drawn to scale. bg = photo whose blur runs across the whole open spread."""
-    white_bg = globals().get("PAGE_BG_WHITE", True)
+    white_bg = EFF_PAGE_BG_WHITE
     if pg is None:
         if side == "r" and OFF == 1 and COVER_ONLY and OPENING_TEXT_HE:  # Lupa's opening-words page faces page 1 (free extra page)
             ops = globals().get("OPENING_PHOTOS") or ([OPENING_PHOTO] if globals().get("OPENING_PHOTO") else [])
@@ -560,7 +578,9 @@ def page_html(pg: dict[str, Any] | None, side: str, bg: int | None = None) -> st
     title = page_titles.get(no, "")
     shift = pg.get("shift", 0.0)
     used = [False]
-    if pg.get("merged") and kind == "intro":
+    if EFF_NO_TITLES:
+        head = ""
+    elif pg.get("merged") and kind == "intro":
         head = f"<div class='ptitle'>{symbol_once(pg['sec'])}{escape(title)}</div>" if shift else ""
     elif pg.get("merged"):
         head = ""
@@ -646,12 +666,15 @@ def page_html(pg: dict[str, Any] | None, side: str, bg: int | None = None) -> st
             q_title = resolve_qr_title(q)
             vn = q.get("video_n")
             vn_attr = f" data-video-n='{vn}'" if vn is not None else ""
-            side_cls = " qr-left" if (float(q["x"]) + float(q["s"]) / 2 > PW * 0.55) else ""
+            qx = float(q.get("x", 1.0))
+            qy = float(q.get("y", EFF_QR_DEFAULT_Y))
+            qs = float(q.get("s", EFF_QR_DEFAULT_SIZE))
+            side_cls = " qr-left" if (qx + qs / 2 > PW * 0.55) else ""
             lbl = f"<span class='qr-label he' dir='auto'>{escape(q_title)}</span>" if q_title else ""
             qr_url = escape(QR_URL_MAP.get(idx) or q.get("url", ""))
             q_note = q.get("note") or q_title
             body += (f"<div class='qr-wrap{side_cls}' data-qr-idx='{idx}'{vn_attr} data-init-title='{escape(q_title)}' data-url='{qr_url}' "
-                     f"style='left:{pct(q['x'], PW)};top:{pct(q['y'], PH_CM)};width:{pct(q['s'], PW)}'>"
+                     f"style='left:{pct(qx, PW)};top:{pct(qy, PH_CM)};width:{pct(qs, PW)}'>"
                      f"<img class='qr' title='QR · {escape(q_note)}' data-url='{qr_url}' src='data:image/jpeg;base64,{img_b64(q['file'], 900, 95)}'>"
                      f"{lbl}</div>")
     if bg and not white_bg and kind not in ("hero", "title", "spread"):
@@ -672,7 +695,7 @@ for k in range(1, n_pages // 2):
 openings.append((PAGES[-1], None))
 def shared_blur(right: Any, left: Any) -> int | None:
     """If one page of the open spread is a full-page photo, its blur runs across the facing page too (when PAGE_BG_WHITE is False)."""
-    if globals().get("PAGE_BG_WHITE", True):
+    if EFF_PAGE_BG_WHITE:
         return None
     if not right or not left:
         return None
@@ -866,7 +889,8 @@ if LANG == "he":
 <li><b>כפתורי פעולה במעבר עכבר:</b> העבירו את העכבר מעל כל תמונה (בדפי האלבום או באינדקס) כדי לחשוף את כפתורי ההחלפה (<b>✕</b>), סימן השאלה (<b>?</b>), הכוכב (<b>★</b>) וההגדלה (<b>🔍</b>).</li>
 <li><b>מועדפי Google Photos (★):</b> תמונות וסרטונים שסימנתם בכוכב ב-Google Photos מסומנים בתג זהב <b>★</b>, מקבלים עדיפות והגנה מחיתוך מקום, וניתנים לסינון ישיר באינדקס.</li>
 <li><b>חלופות מרצף צילומים בקליק (⧉):</b> על תמונות שיש להן צילומים דומים מאותו רגע (גם משני טלפונים שונים) מופיע כפתור <b>⧉ +N</b> — לחצו עליו כדי להשוות את כל הצילומים ברצף ולהחליף בקליק אחד.</li>
-<li><b>החלפה / הסרה / סימן שאלה:</b> לחצו על <b>✕</b> להחלפה או הסרה, על <b>?</b> לסימון התלבטות, או על התמונה עצמה להחלפת מקומות (Swap) ולהשוואת לפני/אחרי.</li>
+<li><b>החלפה חכמה / הסרה / סימן שאלה:</b> לחצו על <b>✕</b> כדי לפתוח מיד הצעות החלפה מאותו יום ומקום (מסודרות לפי רצף צילום, כוכבים ★ וקרבה בזמן) או להסיר ללא החלפה; על <b>?</b> לסימון התלבטות; או על התמונה עצמה להשוואת לפני/אחרי ולהחלפת מקומות (Swap).</li>
+<li><b>סימון תמונות מועמדות בכוכב (★):</b> באינדקס התמונות המלא בתחתית, רחפו על תמונה מחוץ לאלבום ולחצו על <b>★</b> כדי לסמן מועדפות.</li>
 <li><b>הגדלה באיכות מקסימלית (🔍):</b> לחצו על <b>🔍</b> לצפייה במסך מלא באיכות גבוהה ישירות מ-Google Photos (דפדוף עם החצים או Esc).</li>
 <li><b>הצעות חיתוך אופציונליות (✂):</b> על תמונות שחיתוך יכול לשפר משמעותית תופיע תווית <b>✂ הצעת חיתוך</b> (לא מופעלת אוטומטית). לחצו עליה להשוואת לפני/אחרי ובחרו אם לאשר או להשאיר מקורי.</li>
 <li><b>סרטונים חכמים וכותרות QR:</b> בגלריית הסרטונים למטה תוכלו למיין לפי <b>הכי חיים 🔥</b> (ניתוח פריימים + שמע), לראות סטוריבורד של 6 פריימים, ולאשר בקליק כותרת עברית מוצעת ליד קוד ה-QR.</li>
@@ -876,11 +900,12 @@ if LANG == "he":
 else:
     guide_note = """<div class="note"><b>How to review and mark the album:</b>
 <ul style="margin:6px 0 0;padding-inline-start:20px;line-height:1.6">
-<li><b>Hover-only controls:</b> Hover over any photo (on spread pages or in the Photo Index) to reveal Replace (<b>✕</b>), Question (<b>?</b>), Star (<b>★</b>), and Zoom (<b>🔍</b>) buttons.</li>
+<li><b>Hover-only controls:</b> Hover over any photo (on spread pages or in the Photo Index) to reveal the Replace (<b>✕</b>), Question (<b>?</b>), Star (<b>★</b>), and Zoom (<b>🔍</b>) buttons.</li>
 <li><b>Google Photos Starred (★):</b> Items starred in Google Photos show a gold <b>★</b> badge, are prioritized &amp; protected from space cuts, and have their own filter in both indexes.</li>
 <li><b>1-Click Burst Alternatives (⧉):</b> Photos grouped from a rapid or cross-camera burst show a <b>⧉ +N</b> pill — click it to compare all shots side-by-side and swap in 1 click.</li>
-<li><b>Replace / remove / question / swap:</b> Click <b>✕</b> to replace or remove, <b>?</b> to flag a question, or click the photo to compare Before/After and swap places on the page.</li>
-<li><b>Enlarge high-res (🔍):</b> Click <b>🔍</b> to open the fullscreen high-resolution viewer from Google Photos (arrow keys / Esc).</li>
+<li><b>Smart replace / remove / question / swap:</b> Click <b>✕</b> to immediately browse suggested replacements from the same day &amp; place (same-burst takes, ★ starred, and closest in time first) or remove without replacement; click <b>?</b> to flag a question; or click the photo for Before/After comparison and page Swap.</li>
+<li><b>Star candidate photos (★):</b> In the Photo Index at the bottom, hover any photo outside the album and click <b>★</b> to bookmark favorites.</li>
+<li><b>Enlarge high-res (🔍):</b> Click <b>🔍</b> to open the fullscreen high-resolution viewer from Google Photos (navigate with arrow keys or Esc).</li>
 <li><b>Optional suggested crops (✂):</b> Photos where a tighter crop would significantly improve framing show a <b>✂ Suggested crop</b> chip (never auto-applied). Click it to compare Before vs After and approve or keep original.</li>
 <li><b>Video liveliness &amp; QR titles:</b> In the Videos Gallery below, sort by <b>Liveliness 🔥</b> (multi-frame + audio analysis), preview 6-frame storyboards, and click a suggested title chip to fill the QR label live.</li>
 </ul>
@@ -901,6 +926,131 @@ idx_burst_btn = (
     if n_burst_clusters else ""
 )
 idx_my_star_lbl = ("★ שסימנתי" if LANG == "he" else "★ My stars") if n_gp_starred_idx else "★ Starred"
+
+has_map_page = any(pg["kind"] == "map" for pg in PAGES)
+map_page_no = next((pg["no"] + OFF for pg in PAGES if pg["kind"] == "map"), None)
+map_section_html = (
+    f"<h2>Route map · page {map_page_no}</h2>\n"
+    f"<div class='card'>\n"
+    f"<img class='mapfull' src='data:image/jpeg;base64,{map_img}' alt='Route map of the trip'>\n"
+    f"<p class='muted'>Built from your photos' own locations, 3 photos per place. The route follows real roads between stops: about {km:,.0f} km ({km / 1.609:,.0f} miles) stop to stop"
+    + (f"; the map shows the real total from the RV bill, about {km_actual:,.0f} km ({km_actual / 1.609344:,.0f} miles), because the line misses driving inside the parks" if km_actual else "")
+    + f". {globals().get('MAP_NOTE', '')} Print file: <code>map/route_map.png</code> ({PW:g}×{PH_CM:g} cm at 300 dpi), ready to drop in as a full-page photo.</p>\n"
+    f"</div>"
+) if (has_map_page and map_img) else ""
+
+# Phase 2 Section 5: People / Family Balance Card (+ optional face_report.json backlit/burst alerts)
+def _build_people_balance_html() -> str:
+    kept_stills = [p for p in keep if not p.get("is_video")]
+    if not kept_stills:
+        return ""
+    total_k = len(kept_stills)
+    cat_defs = [
+        ("family group", "קבוצה משפחתית" if LANG == "he" else "Family group", "#15803d"),
+        ("some family", "חלק מהמשפחה" if LANG == "he" else "Some family", "#2563eb"),
+        ("one person", "אדם אחד" if LANG == "he" else "One person", "#d97706"),
+        ("none", "נוף / ללא אנשים" if LANG == "he" else "Scenery / none", "#64748b"),
+    ]
+    cat_counts = {k: 0 for k, _, _ in cat_defs}
+    for p in kept_stills:
+        raw_p = str(p.get("people") or "none").strip().lower()
+        if raw_p in cat_counts:
+            cat_counts[raw_p] += 1
+        elif "group" in raw_p or "all" in raw_p:
+            cat_counts["family group"] += 1
+        elif "some" in raw_p or "couple" in raw_p or "kids" in raw_p:
+            cat_counts["some family"] += 1
+        elif "one" in raw_p or "solo" in raw_p or "portrait" in raw_p:
+            cat_counts["one person"] += 1
+        else:
+            cat_counts["none"] += 1
+
+    bar_segs = "".join(
+        f"<span class='pbal-seg' style='width:{cat_counts[k] / total_k * 100:.1f}%;background:{col}' title='{escape(lbl)}: {cat_counts[k]} ({cat_counts[k] / total_k * 100:.0f}%)'></span>"
+        for k, lbl, col in cat_defs if cat_counts[k] > 0
+    )
+    legend_items = "".join(
+        f"<span class='pbal-leg'><i style='background:{col}'></i><b>{cat_counts[k]}</b> {escape(lbl)} <small>({cat_counts[k] / total_k * 100:.0f}%)</small></span>"
+        for k, lbl, col in cat_defs
+    )
+
+    # Named / role-based family member counts from scene notes
+    cfg_members = globals().get("FAMILY_MEMBERS") or {}
+    if isinstance(cfg_members, dict) and cfg_members:
+        member_specs = [(str(label), [str(k).lower() for k in (kws or [])]) for label, kws in cfg_members.items()]
+    else:
+        member_specs = [
+            ("אבא" if LANG == "he" else "Dad", ["dad", "father", "אבא"]),
+            ("אמא" if LANG == "he" else "Mom", ["mom", "mum", "mother", "wife", "אמא"]),
+            ("ילדים" if LANG == "he" else "Kids", ["kids", "children", "child", "boys", "girls", "son", "daughter", "ילד", "ילדים", "ילדה", "בנים", "בנות"]),
+        ]
+
+    member_counts: list[tuple[str, int]] = []
+    for label, kws in member_specs:
+        pats = [re.compile(rf"(?<!\w){re.escape(kw)}(?!\w)", re.IGNORECASE) for kw in kws if kw]
+        cnt = sum(1 for p in kept_stills if any(pat.search(str(p.get("scene") or "")) for pat in pats))
+        if cnt > 0 or (isinstance(cfg_members, dict) and cfg_members):
+            member_counts.append((label, cnt))
+
+    # Balance alert if one parent appears in noticeably fewer kept photos than the other
+    balance_warn = ""
+    dad_lbl = "אבא" if LANG == "he" else "Dad"
+    mom_lbl = "אמא" if LANG == "he" else "Mom"
+    mc_map = dict(member_counts)
+    if not cfg_members and (mc_map.get(dad_lbl, 0) >= 3 or mc_map.get(mom_lbl, 0) >= 3):
+        dc, mc = mc_map.get(dad_lbl, 0), mc_map.get(mom_lbl, 0)
+        hi, lo = max(dc, mc), min(dc, mc)
+        if hi >= 3 and lo <= hi * 0.35:
+            less_lbl = dad_lbl if dc < mc else mom_lbl
+            more_lbl = mom_lbl if dc < mc else dad_lbl
+            balance_warn = (
+                f"<div class='pbal-warn'>⚠️ {escape(less_lbl)} מופיע/ה ב-{lo} תמונות בלבד לעומת {escape(more_lbl)} ({hi}) — שווה לבדוק מועמדות נוספות באינדקס כדי לאזן!</div>"
+                if LANG == "he"
+                else f"<div class='pbal-warn'>⚠️ {escape(less_lbl)} appears in only {lo} kept photo(s) vs {escape(more_lbl)} ({hi}) — check candidate photos in the index to balance!</div>"
+            )
+
+    members_html = ""
+    if member_counts:
+        m_pills = "".join(f"<span class='pbal-mpill'><b>{cnt}</b> {escape(lbl)}</span>" for lbl, cnt in member_counts)
+        m_title = "אזכורים לפי בן משפחה בתיאורי התמונות:" if LANG == "he" else "Mentions in kept photo notes:"
+        members_html = f"<div class='pbal-members'><span class='muted'>{m_title}</span> {m_pills}</div>"
+
+    # Optional face_report.json backlit / burst-sharpness callout
+    face_html = ""
+    if os.path.exists("face_report.json"):
+        try:
+            frep = json.load(open("face_report.json", encoding="utf-8"))
+            bl_items = [b for b in (frep.get("backlit") or []) if not b.get("already_tuned")]
+            sf_items = list(frep.get("softer_than_burst") or [])
+            f_notes: list[str] = []
+            if bl_items:
+                nums = ", ".join(f"#{b['n']}" for b in bl_items[:10])
+                f_notes.append(
+                    f"☀️ {'פנים מוצללות (תאורה אחורית) — הוצע חיזוק צללים:' if LANG == 'he' else 'Backlit faces detected (shadow lift suggested):'} <b>{nums}</b>"
+                )
+            if sf_items:
+                pairs = ", ".join(f"#{s['n']} → #{s['better_n']}" for s in sf_items[:8])
+                f_notes.append(
+                    f"🔍 {'חלופה חדה יותר בפנים באותו רצף:' if LANG == 'he' else 'Sharper face take available in same burst:'} <b>{pairs}</b>"
+                )
+            if f_notes:
+                face_html = "<div class='pbal-faces'>" + " · ".join(f_notes) + "</div>"
+        except Exception:
+            pass
+
+    title = "איזון משפחתי ותמונות אנשים באלבום" if LANG == "he" else "People & Family Balance in Kept Photos"
+    dir_attr = " dir='rtl'" if LANG == "he" else ""
+    return (
+        f'<div class="card pbal-card" id="people-balance"{dir_attr}>'
+        f"<div class='pbal-head'><b>👨‍👩‍👧‍👦 {escape(title)}</b><span class='muted'>{total_k} {'תמונות באלבום' if LANG == 'he' else 'kept photos'}</span></div>"
+        f"<div class='pbal-bar'>{bar_segs}</div>"
+        f"<div class='pbal-legend'>{legend_items}</div>"
+        f"{members_html}{balance_warn}{face_html}"
+        f"</div>"
+    )
+
+
+people_balance_html = _build_people_balance_html()
 
 html = f"""<!doctype html>
 <html lang="{LANG}">
@@ -930,9 +1080,10 @@ html = f"""<!doctype html>
   {gp_star_kpi_html}
   <div class="card kpi out"><b>{len(out) - len(space)}</b><span>Left out for quality / duplicates</span></div>
   <div class="card kpi cut"><b>{len(space)}</b><span>Good but cut to fit the page limit — easy to add back</span></div>
-  <div class="card kpi"><b>{n_pages}</b><span>Pages · {n_hero} full-page + {n_spread} double-page spreads + route map</span></div>
+  <div class="card kpi"><b>{n_pages}</b><span>Pages · {n_hero} full-page + {n_spread} double-page spreads{' + route map' if has_map_page else ''}</span></div>
 </div>
 
+{people_balance_html}
 {facts_html}
 {cover_html}
 {trip_plan_html}
@@ -951,18 +1102,14 @@ html = f"""<!doctype html>
 <li><b>Place names in {LANG_NAME}</b>, plain text with no icons or symbols.</li>
 <li><b>Margins:</b> to close wide empty margins, a frame may trim at most 5% off one side of a photo. No important detail is lost at that size. Average page fill: {sum(fills) / len(fills) * 100:.0f}%.</li>
 <li><b>Order:</b> camera time{globals().get('ORDER_NOTE', ', with wrong camera clocks fixed')}. Photos from the same place (drone shots too) are grouped.</li>
-<li><b>Big photo every 5–7 pages</b> ({n_hero} full pages, {n_spread} spreads, map on page 4).</li>
+<li><b>Big photo every 5–7 pages</b> ({n_hero} full pages, {n_spread} spreads{f', map on page {map_page_no}' if map_page_no else ''}).</li>
 <li><b>Tuning:</b> per-photo brightness / contrast / saturation (shown <b>After tuning</b> by default; click <b>Show: After tuning</b> to compare with Before).</li>
 </ul>
 <table>{reason_rows}</table>
 </div>
 </div>
 
-<h2>Route map · page {next((pg["no"] + OFF for pg in PAGES if pg["kind"] == "map"), "–")}</h2>
-<div class="card">
-<img class="mapfull" src="data:image/jpeg;base64,{map_img}" alt="Route map of the trip">
-<p class="muted">Built from your photos' own locations, 3 photos per place. The route follows real roads between stops: about {km:,.0f} km ({km / 1.609:,.0f} miles) stop to stop{f"; the map shows the real total from the RV bill, about {km_actual:,.0f} km ({km_actual / 1.609344:,.0f} miles), because the line misses driving inside the parks" if km_actual else ""}. {globals().get('MAP_NOTE', '')} Print file: <code>map/route_map.png</code> ({PW:g}×{PH_CM:g} cm at 300 dpi), ready to drop in as a full-page photo.</p>
-</div>
+{map_section_html}
 
 <h2>{escape(str(globals().get('COMPANY', 'Picabook')))} theme recommendations</h2>
 <div class="note">{globals().get('THEME_NOTE', 'Check in the album editor that the theme works with your chosen book and size before you start.')}</div>

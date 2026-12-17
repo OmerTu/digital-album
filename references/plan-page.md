@@ -48,8 +48,9 @@
   - Shows metadata (dimensions, megapixels, timestamp, account, GP Starred status, review note, tuning parameters).
   - Direct "Open in Google Photos ↗" link.
   - In-modal quick action buttons (Replace ✕, Star ★, Question ?, Add back, Burst ⧉, Suggested Crop ✂).
-- **Marks**:
-  - **Replace (✕) / 1-click Burst Switch (`⧉`)**: Red ✕ on an album photo (candidates prioritize GP Starred shots) or instant 1-click switch via `⧉` burst switcher.
+- **Marks, Smart Replacement Picker & 1-Click Burst Switch (`⧉`)**:
+  - **Replace (✕)**: Clicking `✕` on any album photo (or from the fullscreen lightbox) immediately opens a **Smart Replacement Picker** with 4 tabs — **Same day & place** (default), **Same day**, **Same place**, and **All candidates** — excluding videos, putting **Same burst / other takes** at the very top, boosting `★ GP` Google Photos Starred & user `★` starred candidates, sorting by closest camera time (`±min` / `same moment` chips), offering hover zoom (`🔍`) on every candidate, plus a 1-click **"Remove without replacement"** button. Clicking `✕` on an already-marked photo unmarks it in one click.
+  - **1-Click Burst Switch (`⧉`)**: Clicking `⧉ +N` on any spread tile or index card opens `#burstlb` to compare every shot in the burst (including cross-camera shots) and live-swap right on the spread in 1 click.
   - **Question Mark (?)**: Flag any photo or video with an amber question mark badge and review question/note.
   - **Star (★)**: Star candidate photos in the Photo Index or videos in the Video Gallery to mark favorites to add to the book (distinct from gold `★ GP` badges imported from Google Photos).
   - **Swap**: Swap two photos on the same page or spread ("Swap with").

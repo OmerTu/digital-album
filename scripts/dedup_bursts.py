@@ -48,6 +48,7 @@ def _is_burst_pair(
     ph: int,
     hs: float,
     *,
+    dt_s: float | None = None,
     same_cam_window_s: float = 120.0,
     cross_cam_window_s: float = 300.0,
     same_stop_window_s: float = 900.0,
@@ -58,7 +59,8 @@ def _is_burst_pair(
     if ri.get("orient") != rj.get("orient") and "S" not in (ri.get("orient"), rj.get("orient")):
         return False
 
-    dt_s = abs(int(ri.get("ts") or 0) - int(rj.get("ts") or 0)) / 1000.0
+    if dt_s is None:
+        dt_s = abs(int(ri.get("ts") or 0) - int(rj.get("ts") or 0)) / 1000.0
     cross_cam = _camera_sig(ri) != _camera_sig(rj)
 
     if not cross_cam:
@@ -229,7 +231,25 @@ def cluster_bursts(
         if ra != rb:
             parent[rb] = ra
 
-    ts_arr = np.array([int(rows[i].get("ts") or 0) for i in photo_indices], dtype=np.int64)
+    def _load_clock_fixes() -> list[dict[str, Any]]:
+        if not os.path.exists("album_config.py"):
+            return []
+        try:
+            ns: dict[str, Any] = {}
+            exec(open("album_config.py", encoding="utf-8").read(), ns)
+            return list(ns.get("CLOCK_FIXES") or [])
+        except Exception:
+            return []
+
+    def _effective_ts(r: dict[str, Any], fixes: list[dict[str, Any]]) -> int:
+        ts = int(r.get("ts") or 0)
+        for fx in fixes:
+            if abs(float(r.get("mp") or 0) - float(fx.get("mp", -1))) < 0.2 and abs(float(r.get("tz") or 0) - float(fx.get("tz_hours", 0)) * 3600000) < 60000:
+                ts += int(float(fx.get("shift_hours", 0)) * 3600000)
+        return ts
+
+    clock_fixes = _load_clock_fixes()
+    ts_arr = np.array([_effective_ts(rows[i], clock_fixes) for i in photo_indices], dtype=np.int64)
     max_dt_ms = int(clock_skew_window_s * 1000)
 
     for a in range(m):
@@ -258,12 +278,14 @@ def cluster_bursts(
             if hs[pos] < 0.75:
                 continue
             rj = rows[photo_indices[int(b)]]
+            dt_s = abs(int(ts_arr[int(b)]) - int(ts_arr[a])) / 1000.0
             if _is_burst_pair(
                 ri,
                 rj,
                 int(dh[pos]),
                 int(ph[pos]),
                 float(hs[pos]),
+                dt_s=dt_s,
                 same_cam_window_s=same_cam_window_s,
                 cross_cam_window_s=cross_cam_window_s,
                 same_stop_window_s=same_stop_window_s,

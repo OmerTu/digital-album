@@ -101,6 +101,7 @@ This writes:
 4. Turn **off** Smart-Book auto-reflow (`smartbook-component mat-slide-toggle`) on spreads you lay out manually so adding a frame does not auto-shuffle existing frames.
 
 ### 3. Upload photos
+- `make_upload_set.py` automatically packs Picabook uploads into **1–2 large batches** (`PICABOOK_BATCH_BYTES = 180 MB`, `PICABOOK_BATCH_MAX_FILES = 100`) instead of Lupa's small 9.5 MB chunks, minimizing repeated browser approval prompts.
 - Stage each batch from `ready/upload/batches.json` into `<ArtifactDirectory>/browser_sandbox/uploads/` (when driving via Antigravity's Browser Subagent) or feed directly via `input[type="file"]` in the Photos panel (**`הוספת תמונות` → `המחשב שלי`**).
 - Sort the gallery by **Name (`מיון/סינון` → `שם`)** so `001_...` through `100_...` appear in exact page order.
 

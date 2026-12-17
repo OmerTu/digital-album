@@ -55,10 +55,14 @@ Still fully supported — no sign-in required:
 ```bash
 python3 fetch_album.py "https://photos.app.goo.gl/XXXX"
 ```
-To still get **Google Photos Starred (★)** prioritization on a shared album link, optionally export Favorites from your signed-in tab (`await gphotosPull.pullFavorites({ startDate, endDate })` → `favs.json`) and pass `--starred favs.json`:
+To still get **Google Photos Starred (★)** prioritization on a shared album link, pass either an exported Favorites JSON (`--starred favs.json`) OR a public Favorites shared album link (`--favorites-link`, matched by item ID or perceptual `dHash`):
 ```bash
 python3 fetch_album.py "https://photos.app.goo.gl/XXXX" --starred favs.json
+python3 fetch_album.py "https://photos.app.goo.gl/XXXX" --favorites-link "https://photos.app.goo.gl/FAVS"
 ```
+
+### Incremental Sync (`--sync` — Stable Photo Numbers)
+Re-running `fetch_album.py` inside an existing album folder (works for **both** `--sources` date-range pulls and shared links!) automatically preserves every existing photo's `#n` by Google Photos `id`, `dedup_key`, or perceptual `dHash`, refreshes CDN URLs & `★` stars, and appends only newly added items as `max_n + 1..` with dedicated `sheets/sheet_new_*.jpg` contact sheets. Pass `--fresh` only if you want to renumber `1..N` from scratch.
 
 ---
 

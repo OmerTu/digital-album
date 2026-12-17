@@ -490,10 +490,33 @@ def analyze_audio(video_path: str, n: int) -> dict[str, Any]:
 
 
 def transcribe_audio(wav_path: str) -> tuple[str, str]:
-    """Optional local ASR transcription if faster-whisper or whisper CLI is installed."""
+    """Optional local ASR transcription (mlx-whisper on Apple Silicon -> faster-whisper -> whisper CLI)."""
     if not wav_path or not os.path.exists(wav_path):
         return "", ""
-    # Try Python faster_whisper first
+    # 1. Apple Silicon mlx-whisper Python package (fastest on macOS M-series)
+    try:
+        import mlx_whisper  # type: ignore
+
+        res = mlx_whisper.transcribe(wav_path, path_or_hf_repo="mlx-community/whisper-tiny")
+        text = str((res or {}).get("text") or "").strip()
+        lang = str((res or {}).get("language") or "")
+        if text:
+            return text[:180], lang
+    except Exception:
+        pass
+    # 2. Apple Silicon mlx_whisper CLI
+    if _has_cmd("mlx_whisper"):
+        out_dir = os.path.dirname(wav_path)
+        res = subprocess.run(
+            ["mlx_whisper", wav_path, "--output-format", "txt", "--output-dir", out_dir],
+            capture_output=True, text=True, timeout=120,
+        )
+        txt_path = os.path.splitext(wav_path)[0] + ".txt"
+        if res.returncode == 0 and os.path.exists(txt_path):
+            text = " ".join(open(txt_path, encoding="utf-8").read().split())
+            if text:
+                return text[:180], ""
+    # 3. Python faster_whisper
     try:
         from faster_whisper import WhisperModel  # type: ignore
 
@@ -503,7 +526,7 @@ def transcribe_audio(wav_path: str) -> tuple[str, str]:
         return text[:180], str(getattr(info, "language", "") or "")
     except Exception:
         pass
-    # Try openai-whisper CLI
+    # 4. openai-whisper CLI
     if _has_cmd("whisper"):
         out_dir = os.path.dirname(wav_path)
         res = subprocess.run(
