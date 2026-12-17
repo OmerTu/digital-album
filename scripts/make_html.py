@@ -15,15 +15,12 @@ from typing import Any
 
 from PIL import Image
 
-plan = json.load(open("plan.json"))
-photos = plan["photos"]
-keep = [p for p in photos if p["keep"]]
-out = [p for p in photos if not p["keep"]]
-space = [p for p in photos if p.get("space_cut")]
-PAGES = plan["pages"]
-n_pages = len(PAGES)
-n_hero = sum(1 for p in PAGES if p["kind"] == "hero")
-n_spread = sum(1 for p in PAGES if p["kind"] == "spread") // 2
+sys.path.insert(0, os.getcwd())
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import variant_utils as VU  # noqa: E402
+
+_V_ARGS = VU.parse_variant_args()
+_V_PATHS = VU.variant_paths(_V_ARGS["variant"])
 
 PW: float | None = None
 PH_CM: float | None = None
@@ -42,8 +39,13 @@ OUTPUT_HTML = "album-plan.html"
 STORE_KEY = "album-marks"
 PRODUCT_HTML = ""
 TRIP_FACTS: list[tuple[str, str]] = []
+COVER = 0
 COVER_ONLY = False
-COVER_TITLE_HE = COVER_SUB_HE = ""
+COVER_TITLE_HE = COVER_SUB_HE = SPINE_TEXT_HE = ""
+SPINE_SIZE_PT = 14
+SPINE_COLOR = "#1F2328"
+COVER_BG_COLOR = "#FFFFFF"
+COVER_TITLE_COLOR = "#FFFFFF"
 INTRO_TITLE_HE = INTRO_TEXT_HE = ""
 OPENING_TITLE_HE = OPENING_TEXT_HE = OPENING_SIGN_HE = ""
 INTRO_TEXT_BOX = True
@@ -58,15 +60,24 @@ THEMES: list = []
 THEME_NOTE = ""
 EDITOR_OFFSET = None
 LUPA_OFFSET = None  # page numbers shown = editor's numbering (0 for Picabook, +1 for Lupa opening-words page)
-sys.path.insert(0, os.getcwd())
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from album_config import *  # noqa: F401,F403,E402
+_V_PATHS = VU.apply_variant_to_namespace(globals(), _V_ARGS["variant"])
 from album_presets import resolve_preset  # noqa: E402
 _P = resolve_preset(globals())
 EFF_NO_TITLES = bool(_P["NO_PAGE_TITLES"])
 EFF_PAGE_BG_WHITE = bool(_P["PAGE_BG_WHITE"])
 EFF_QR_DEFAULT_Y = float(_P["QR_DEFAULT_Y"])
 EFF_QR_DEFAULT_SIZE = float(_P["QR_DEFAULT_SIZE"])
+
+plan = json.load(open(_V_PATHS["plan"]))
+photos = plan["photos"]
+keep = [p for p in photos if p["keep"]]
+out = [p for p in photos if not p["keep"]]
+space = [p for p in photos if p.get("space_cut")]
+PAGES = plan["pages"]
+n_pages = len(PAGES)
+n_hero = sum(1 for p in PAGES if p["kind"] == "hero")
+n_spread = sum(1 for p in PAGES if p["kind"] == "spread") // 2
 _comp_lower = str(globals().get("COMPANY", "Picabook")).lower()
 PW = float(PW) if PW is not None else (29.0 if _comp_lower == "picabook" else 30.0)
 PH_CM = float(globals().get("PH", PH_CM) or 22.0)
@@ -289,14 +300,16 @@ for p in photos:
     _local_str = str(p.get("local") or "")
     _day_iso = _local_str[:10] if len(_local_str) >= 10 else ""
     _time_hm = _local_str[11:16] if len(_local_str) >= 16 else ""
-    _is_vid = bool(p.get("is_video") or (p.get("video_dur_s", 0) > 0) or ("video clip" in (p.get("reason") or "").lower()))
+    _is_vid = bool(p.get("is_video") or p.get("kind") == "video" or (p.get("video_dur_s", 0) > 0) or ("video clip" in (p.get("reason") or "").lower()))
     data[str(p["n"])] = {
         "n": p["n"], "o": p["album_order"], "k": p["keep"], "sc": bool(p.get("space_cut")),
         "pl": p["place"], "s": p["scene"], "q": p["quality"], "pg": ("cover" if p["page"] == 0 else p["page"] + OFF if p["page"] else p["page"]), "sec": p["sec"],
         "r": p["out_reason"], "t": _t, "tt": tune_txt(_t), "d": local_date(p["n"]),
         "day": _day_iso, "tm": _time_hm, "cts": int(p.get("real_cts") or p.get("cts") or p.get("ts") or 0), "vid": _is_vid,
         "fx": p["fix"], "note": p.get("note", ""), "fr": frames.get(p["n"], ""),
-        "h": p["n"] in big, "ar": round(p["w"] / p["h"], 3), "mt": mates.get(p["n"], []),
+        "h": p["n"] in big, "ar": round(p["w"] / p["h"], 3),
+        "ow": int(p.get("orig_w") or p["w"]), "oh": int(p.get("orig_h") or p["h"]),
+        "mt": mates.get(p["n"], []),
         "u": p.get("url", ""), "su": p.get("share_url", ""),
         "mp": p.get("mp", 0), "sh": p.get("sharp", 0),
         **({"ac": str(p.get("account") or "")} if multi_account and p.get("account") else {}),
@@ -345,7 +358,7 @@ video_list: list[dict[str, Any]] = []
 v_strips: dict[str, str] = {}
 v_best_thumbs: dict[int, str] = {}
 for p in photos:
-    _is_vid = bool(p.get("is_video") or (p.get("video_dur_s", 0) > 0) or ("video clip" in (p.get("reason") or "").lower()) or p["n"] in qr_by_video_n)
+    _is_vid = bool(p.get("is_video") or p.get("kind") == "video" or (p.get("video_dur_s", 0) > 0) or ("video clip" in (p.get("reason") or "").lower()) or p["n"] in qr_by_video_n)
     if not _is_vid:
         continue
     _va = vid_report_map.get(p["n"]) or p.get("video_analysis") or {}
@@ -517,11 +530,22 @@ def tile(n: int, x: float, y: float, w: float, h: float, total_w: float = PW) ->
         tag = ""
     acts = ""
     if -0.01 <= x < PW:
+        t_rep = "סמן להחלפה / הסרה (✕)" if LANG == "he" else "Mark for replacement / remove (✕)"
+        t_q = "סמן בסימן שאלה (?)" if LANG == "he" else "Mark with question (?)"
+        t_mv = "העבר לעמוד אחר (או גרור לעמוד) ↪" if LANG == "he" else "Move to another page (or drag onto a page) ↪"
+        t_big = "הגדל תמונה בדף (⬆ Bigger)" if LANG == "he" else "Make Bigger on page (⬆)"
+        t_hero = "עמוד שלם (🖼 Full Page)" if LANG == "he" else "Toggle Full Page (🖼)"
+        t_crop = "חיתוך ידני אינטראקטיבי (✂ Crop)" if LANG == "he" else "Interactive Crop (✂)"
+        t_zoom = "הגדל תמונה (איכות גבוהה) 🔍" if LANG == "he" else "Enlarge high-res 🔍"
         acts = ("<span class='ph-acts'>"
-                "<button type='button' class='ph-act-btn mk' title='סמן להחלפה / הסרה (✕)'>✕</button>"
-                "<button type='button' class='ph-act-btn mk-q' title='סמן בסימן שאלה (?)'>?</button>"
-                "<button type='button' class='ph-act-btn mk-z' title='הגדל תמונה (איכות גבוהה) 🔍'>🔍</button>"
-                "</span><span class='q-badge' style='display:none'>?</span>")
+                f"<button type='button' class='ph-act-btn mk' title='{t_rep}'>✕</button>"
+                f"<button type='button' class='ph-act-btn mk-q' title='{t_q}'>?</button>"
+                f"<button type='button' class='ph-act-btn mk-move' title='{t_mv}'>↪</button>"
+                f"<button type='button' class='ph-act-btn mk-big' title='{t_big}'>⬆</button>"
+                f"<button type='button' class='ph-act-btn mk-hero' title='{t_hero}'>🖼</button>"
+                f"<button type='button' class='ph-act-btn mk-crop' title='{t_crop}'>✂</button>"
+                f"<button type='button' class='ph-act-btn mk-z' title='{t_zoom}'>🔍</button>"
+                "</span><span class='q-badge' style='display:none'>?</span><span class='ph-edit-badges'></span>")
     gp_badge = ""
     if n in gp_starred_set and tag:
         gsb = gp_starred_by_map.get(n) or []
@@ -550,12 +574,23 @@ def tile(n: int, x: float, y: float, w: float, h: float, total_w: float = PW) ->
         chip_lbl = "✂ הצעת חיתוך" if LANG == "he" else "✂ Suggested crop"
         chip_tip = escape(pending_scrops[n].get("reason") or ("לחץ להשוואת לפני/אחרי ולאישור חיתוך" if LANG == "he" else "Click to compare Before/After and approve crop"))
         crop_chip = f"<button type='button' class='crop-chip{chip_pos}' data-n='{n}' title='{chip_tip}'>{chip_lbl}</button>"
-    return (f"<div class='ph' data-n='{n}' style='left:{pct(x, total_w)};top:{pct(y, PH_CM)};"
+    return (f"<div class='ph' data-n='{n}' draggable='true' style='left:{pct(x, total_w)};top:{pct(y, PH_CM)};"
             f"width:{pct(w, total_w)};height:{pct(h, PH_CM)}'>{tag}{gp_badge}{crop_chip}{burst_chip}{acts}</div>")
 
 
 def pcol(page: str, no) -> str:
-    """One page plus its number underneath (outside the page, like Lupa shows it)."""
+    """One page plus its number and subtle whole-page swap trigger underneath."""
+    if no != "" and str(no).isdigit():
+        sw_tip = "החלף עמוד שלם עם עמוד אחר (2 קליקים)" if LANG == "he" else "Swap this whole page with another page (2 clicks)"
+        sw_lbl = "⇄ החלף עמוד" if LANG == "he" else "⇄ Swap page"
+        return (
+            f"<div class='pcol'>{page}"
+            f"<div class='pno' data-pno='{no}'>"
+            f"<span class='pno-num'>{no}</span>"
+            f"<button type='button' class='pswap-btn' data-page='{no}' title='{sw_tip}'>{sw_lbl}</button>"
+            f"<span class='pswap-badge' data-page='{no}'></span>"
+            f"</div></div>"
+        )
     return f"<div class='pcol'>{page}<div class='pno'>{no}</div></div>"
 
 
@@ -745,18 +780,117 @@ for p in out:
     out_reasons[key] = out_reasons.get(key, 0) + 1
 reason_rows = "".join(f"<tr><td>{escape(k)}</td><td>{v}</td></tr>" for k, v in sorted(out_reasons.items(), key=lambda x: -x[1]))
 fills = [pg["fill"] for pg in PAGES if "fill" in pg]
+avg_fill_pct = (sum(fills) / len(fills) * 100) if fills else 0.0
 km = json.load(open("map/route_stats.json"))["km"] if os.path.exists("map/route_stats.json") else 0
 km_actual = (ROUTE_MILES_ACTUAL * 1.609344) if globals().get("ROUTE_MILES_ACTUAL") else None
 
 CSS = open("plan.css").read() + "\n" + sym_css()
 JS = open("plan.js").read()
+
+# Page list for Move-to-page, Whole-page swap, and Video QR page assignment selectors
+page_list = []
+for _pg in PAGES:
+    _sec_id = _pg.get("sec", "")
+    _sec_lbl = SEC.get(_sec_id, {}).get("he" if LANG == "he" else "en", "") if _sec_id else ""
+    page_list.append({
+        "no": _pg["no"] + OFF,
+        "planNo": _pg["no"],
+        "kind": _pg["kind"],
+        "sec": _sec_id,
+        "label": _sec_lbl,
+    })
+
+# Cover & Spine Live Studio (Picabook flat wrap: Front left · Spine center · Back right)
+_spine_default = (str(globals().get("SPINE_TEXT_HE", "") or "").strip()
+                  or " · ".join(x for x in (str(COVER_TITLE_HE or "").strip(), str(COVER_SUB_HE or "").strip()) if x))
+_spine_size_pt = int(globals().get("SPINE_SIZE_PT", 12) or 12)
+_spine_color = str(globals().get("SPINE_COLOR", "#1F2328") or "#1F2328")
+_cover_bg = str(globals().get("COVER_BG_COLOR", "#FFFFFF") or "#FFFFFF")
+_cover_title_color = str(globals().get("COVER_TITLE_COLOR", "#FFFFFF") or "#FFFFFF")
+_cover_img_src = ""
+if globals().get("COVER_IMAGE") and os.path.exists(str(globals().get("COVER_IMAGE") or "")):
+    _cover_img_src = str(globals().get("COVER_IMAGE"))
+elif COVER and os.path.exists(f"thumbs/{COVER:03d}.jpg"):
+    _cover_img_src = f"thumbs/{COVER:03d}.jpg"
+_back_img_src = ""
+if globals().get("BACK_COVER_IMAGE") and os.path.exists(str(globals().get("BACK_COVER_IMAGE") or "")):
+    _back_img_src = str(globals().get("BACK_COVER_IMAGE"))
+
+cover_defaults = {
+    "cover_title_he": str(COVER_TITLE_HE or "").strip(),
+    "cover_sub_he": str(COVER_SUB_HE or "").strip(),
+    "spine_text_he": _spine_default,
+    "spine_size_pt": _spine_size_pt,
+    "spine_color": _spine_color,
+    "cover_bg_color": _cover_bg,
+    "cover_title_color": _cover_title_color,
+    "has_front_img": bool(_cover_img_src),
+    "has_back_img": bool(_back_img_src),
+}
+
 cover_html = ""
-if COVER_ONLY and (COVER or globals().get("COVER_IMAGE")):
-    cover_html = (f"<div class='card coverprev'><h3>Book cover</h3><div class='coverbox'><img src='data:image/jpeg;base64,{img_b64(globals().get('COVER_IMAGE') if os.path.exists(globals().get('COVER_IMAGE') or '') else f'thumbs/{COVER:03d}.jpg', 900)}' alt='cover'>"
-                  "</div>"
-                  f"<p class='muted'>{globals().get('COVER_NOTE', 'The cover photo fills the front cover; the title is drawn into the photo, on the sky.')}</p></div>")
-if cover_html and globals().get("BACK_COVER_IMAGE") and os.path.exists(BACK_COVER_IMAGE):  # optional back-cover photo
-    cover_html = cover_html.replace("<p class='muted'>", f"<h3 style='margin-top:14px'>Back cover</h3><div class='coverbox'><img src='data:image/jpeg;base64,{img_b64(BACK_COVER_IMAGE, 900)}' alt='back cover'></div><p class='muted'>", 1)
+if COVER_ONLY or _cover_img_src or COVER_TITLE_HE or _spine_default:
+    _front_img_tag = f"<img src='data:image/jpeg;base64,{img_b64(_cover_img_src, 900)}' alt='front cover'>" if _cover_img_src else ""
+    _back_img_tag = f"<img src='data:image/jpeg;base64,{img_b64(_back_img_src, 900)}' alt='back cover'>" if _back_img_src else ""
+    _cov_title_vis = "" if (COVER_TITLE_HE or COVER_SUB_HE) else " style='display:none'"
+    _is_he = LANG == "he"
+    _studio_title = "סטודיו כריכה ושדרה (תצוגה חיה — פריסת Picabook)" if _is_he else "Cover & Spine Live Studio (Picabook flat wrap)"
+    _spine_swatches = "".join(
+        f"<button type='button' class='cswatch' data-target='cov-spine-color' data-color='{c}' style='background:{c}' title='{c}'></button>"
+        for c in ("#1F2328", "#FFFFFF", "#D4AF37", "#173F35", "#6B7B3A", "#1E3A8A")
+    )
+    _bg_swatches = "".join(
+        f"<button type='button' class='cswatch' data-target='cov-bg-color' data-color='{c}' style='background:{c}' title='{c}'></button>"
+        for c in ("#FFFFFF", "#F6F4EF", "#E8DFD1", "#173F35", "#1E293B", "#0F172A")
+    )
+    cover_html = (
+        f"<div class='card coverprev' id='cover-studio'>"
+        f"  <div class='cover-studio-head'>"
+        f"    <h3>{escape(_studio_title)}</h3>"
+        f"    <button type='button' id='cover-reset' class='cover-reset-btn' style='display:none'>{'↩ איפוס כריכה' if _is_he else '↩ Reset cover'}</button>"
+        f"  </div>"
+        f"  <div class='cover-wrap' id='cover-wrap' dir='ltr' style='background:{escape(_cover_bg)}'>"
+        f"    <div class='cover-panel cover-front' id='cover-front-panel' style='background:{escape(_cover_bg)}'>"
+        f"      {_front_img_tag}"
+        f"      <div class='covertitle he' id='cover-front-title' style='color:{escape(_cover_title_color)}'{_cov_title_vis}>"
+        f"        <span id='cover-title-text'>{escape(COVER_TITLE_HE)}</span>"
+        f"        <small id='cover-sub-text'>{escape(COVER_SUB_HE)}</small>"
+        f"      </div>"
+        f"      <span class='cover-side-lbl'>{'כריכה קידמית · Front' if _is_he else 'Front Cover (Left)'}</span>"
+        f"    </div>"
+        f"    <div class='cover-spine' id='cover-spine' style='background:{escape(_cover_bg)}' title='{'שדרה · Spine' if _is_he else 'Spine'}'>"
+        f"      <span class='spine-text he' id='cover-spine-text' style='color:{escape(_spine_color)};font-size:{_spine_size_pt}px'>{escape(_spine_default)}</span>"
+        f"    </div>"
+        f"    <div class='cover-panel cover-back' id='cover-back-panel' style='background:{escape(_cover_bg)}'>"
+        f"      {_back_img_tag}"
+        f"      <div class='cover-barcode' title='Be&apos;eri / Picabook barcode zone'></div>"
+        f"      <span class='cover-side-lbl'>{'כריכה אחורית · Back' if _is_he else 'Back Cover (Right)'}</span>"
+        f"    </div>"
+        f"  </div>"
+        f"  <div class='cover-controls' dir='{'rtl' if _is_he else 'ltr'}'>"
+        f"    <div class='cover-field'><label for='cov-title-in'>{'כותרת כריכה קידמית (COVER_TITLE_HE)' if _is_he else 'Front cover title (COVER_TITLE_HE)'}</label>"
+        f"      <input type='text' id='cov-title-in' dir='auto' value='{escape(COVER_TITLE_HE)}' placeholder='{'כותרת ראשית (ריק = ללא טקסט)' if _is_he else 'Main title (blank = none)'}'></div>"
+        f"    <div class='cover-field'><label for='cov-sub-in'>{'כותרת משנה (COVER_SUB_HE)' if _is_he else 'Front cover subtitle (COVER_SUB_HE)'}</label>"
+        f"      <input type='text' id='cov-sub-in' dir='auto' value='{escape(COVER_SUB_HE)}' placeholder='{'תאריכים / תת-כותרת' if _is_he else 'Dates / subtitle'}'></div>"
+        f"    <div class='cover-field'><label for='cov-spine-in'>{'טקסט שדרה (SPINE_TEXT_HE)' if _is_he else 'Spine text (SPINE_TEXT_HE)'}</label>"
+        f"      <input type='text' id='cov-spine-in' dir='auto' value='{escape(_spine_default)}' placeholder='{'טקסט שדרה...' if _is_he else 'Spine text...'}'></div>"
+        f"    <div class='cover-field'><label for='cov-spine-size'><span>{'גודל גופן שדרה (SPINE_SIZE_PT)' if _is_he else 'Spine font size (SPINE_SIZE_PT)'}</span><b id='cov-spine-size-val'>{_spine_size_pt} pt</b></label>"
+        f"      <input type='range' id='cov-spine-size' min='8' max='24' step='1' value='{_spine_size_pt}'></div>"
+        f"    <div class='cover-field'><label for='cov-spine-color'>{'צבע טקסט שדרה (SPINE_COLOR)' if _is_he else 'Spine text color (SPINE_COLOR)'}</label>"
+        f"      <div class='cover-color-row'><input type='color' id='cov-spine-color' value='{escape(_spine_color)}'>{_spine_swatches}</div></div>"
+        f"    <div class='cover-field'><label for='cov-bg-color'>{'צבע רקע כריכה ושדרה (COVER_BG_COLOR)' if _is_he else 'Cover & spine background (COVER_BG_COLOR)'}</label>"
+        f"      <div class='cover-color-row'><input type='color' id='cov-bg-color' value='{escape(_cover_bg)}'>{_bg_swatches}</div></div>"
+        f"  </div>"
+        f"  <p class='muted' style='margin:10px 0 0'>{escape(str(globals().get('COVER_NOTE', 'The cover photo fills the front cover; in Picabook the title and spine stay editable native text boxes.')))}</p>"
+        f"</div>"
+    )
+
+qr_sheet_rel = _V_PATHS["rel_to_root"] + "ready/qr-test-sheet.html"
+has_qr_sheet = os.path.exists("ready/qr-test-sheet.html") or bool(QR_CODES)
+qr_sheet_btn_html = (
+    f'<a class="btn btn-qr-sheet" href="{escape(qr_sheet_rel)}" target="_blank">📱 {"גיליון בדיקת QR 1:1" if LANG == "he" else "1:1 QR Scan-Test"}</a>'
+    if has_qr_sheet else ""
+)
 
 trip_plan_url = globals().get("TRIP_PLAN_URL", "")
 trip_plan_qr = globals().get("TRIP_PLAN_QR", "")
@@ -790,7 +924,7 @@ facts_html = (f"<div class='card facts' dir='{'rtl' if LANG == 'he' else 'ltr'}'
 
 if LANG == "he":
     vid_h2 = f"גלריית סרטונים — כל {len(video_list)} הסרטונים מהטיול"
-    vid_sub = "כל הסרטונים שצולמו בטיול: אלו ששולבו באלבום (עם קוד QR) ואלו שמחוץ לאלבום. לחצו על סרטון לצפייה בסטוריבורד, הגדירו או אשרו בקליק כותרת מוצעת ליד ה-QR, או סמנו בכוכב (★) / בסימן שאלה (?)."
+    vid_sub = "כל הסרטונים שצולמו בטיול: אלו ששולבו באלבום (עם קוד QR) ואלו שמחוץ לאלבום. לחצו על סרטון לצפייה בסטוריבורד, שייכו/העבירו לעמוד הרצוי, הגדירו או אשרו בקליק כותרת מוצעת ליד ה-QR, או סמנו בכוכב (★) / בסימן שאלה (?)."
     vf_all = f"כל הסרטונים ({len(video_list)})"
     vf_in = f"באלבום (קוד QR) ({len(in_album_vids)})"
     vf_out = f"מחוץ לאלבום ({len(out_album_vids)})"
@@ -804,7 +938,7 @@ if LANG == "he":
     jump_vids = "גלריית סרטונים 🎬 ↓"
 else:
     vid_h2 = f"Videos Gallery — All {len(video_list)} trip videos"
-    vid_sub = "All videos taken on the trip: featured with QR codes or outside the album. Click to inspect the multi-frame storyboard & audio score, apply a suggested QR title in 1 click, or mark with ★ / ?."
+    vid_sub = "All videos taken on the trip: featured with QR codes or outside the album. Click to inspect the multi-frame storyboard & audio score, assign/move a video QR to any page, apply a suggested QR title in 1 click, or mark with ★ / ?."
     vf_all = f"All videos ({len(video_list)})"
     vf_in = f"In album (QR) ({len(in_album_vids)})"
     vf_out = f"Outside album ({len(out_album_vids)})"
@@ -869,6 +1003,13 @@ videolb_html = f"""
       <input type="text" id="videolb-qr-title" dir="auto" placeholder="{'הקלד כותרת קצרה לסרטון (ליד ה-QR)...' if LANG == 'he' else 'Enter a short title to print next to the QR...'}">
       <button type="button" class="vc-sug-chip" id="videolb-sug-chip" style="display:none"></button>
     </div>
+    <div class="videolb-page-edit">
+      <label for="videolb-qr-page">{'מיקום קוד ה-QR באלבום (עמוד יעד):' if LANG == 'he' else 'QR code target page in album:'}</label>
+      <div class="videolb-page-row">
+        <select id="videolb-qr-page"></select>
+        <button type="button" class="vc-qr-rm-btn" id="videolb-remove-qr" style="display:none">{'✕ הסר QR מהאלבום' if LANG == 'he' else '✕ Remove QR'}</button>
+      </div>
+    </div>
     <div class="videolb-actions">
       <a class="videolb-open-btn" id="videolb-open-btn" target="_blank" rel="noopener noreferrer">
         <span class="videolb-icon">▶</span>
@@ -884,32 +1025,26 @@ videolb_html = f"""
 """ if video_list else ""
 
 if LANG == "he":
-    guide_note = """<div class="note" dir="rtl" style="text-align:right"><b>איך לסמן ולערוך באלבום:</b>
+    guide_note = """<div class="note" dir="rtl" style="text-align:right"><b>איך לסמן ולערוך ישירות בתוכנית האלבום:</b>
 <ul style="margin:6px 0 0;padding-inline-start:20px;line-height:1.6">
-<li><b>כפתורי פעולה במעבר עכבר:</b> העבירו את העכבר מעל כל תמונה (בדפי האלבום או באינדקס) כדי לחשוף את כפתורי ההחלפה (<b>✕</b>), סימן השאלה (<b>?</b>), הכוכב (<b>★</b>) וההגדלה (<b>🔍</b>).</li>
-<li><b>מועדפי Google Photos (★):</b> תמונות וסרטונים שסימנתם בכוכב ב-Google Photos מסומנים בתג זהב <b>★</b>, מקבלים עדיפות והגנה מחיתוך מקום, וניתנים לסינון ישיר באינדקס.</li>
-<li><b>חלופות מרצף צילומים בקליק (⧉):</b> על תמונות שיש להן צילומים דומים מאותו רגע (גם משני טלפונים שונים) מופיע כפתור <b>⧉ +N</b> — לחצו עליו כדי להשוות את כל הצילומים ברצף ולהחליף בקליק אחד.</li>
-<li><b>החלפה חכמה / הסרה / סימן שאלה:</b> לחצו על <b>✕</b> כדי לפתוח מיד הצעות החלפה מאותו יום ומקום (מסודרות לפי רצף צילום, כוכבים ★ וקרבה בזמן) או להסיר ללא החלפה; על <b>?</b> לסימון התלבטות; או על התמונה עצמה להשוואת לפני/אחרי ולהחלפת מקומות (Swap).</li>
-<li><b>סימון תמונות מועמדות בכוכב (★):</b> באינדקס התמונות המלא בתחתית, רחפו על תמונה מחוץ לאלבום ולחצו על <b>★</b> כדי לסמן מועדפות.</li>
-<li><b>הגדלה באיכות מקסימלית (🔍):</b> לחצו על <b>🔍</b> לצפייה במסך מלא באיכות גבוהה ישירות מ-Google Photos (דפדוף עם החצים או Esc).</li>
-<li><b>הצעות חיתוך אופציונליות (✂):</b> על תמונות שחיתוך יכול לשפר משמעותית תופיע תווית <b>✂ הצעת חיתוך</b> (לא מופעלת אוטומטית). לחצו עליה להשוואת לפני/אחרי ובחרו אם לאשר או להשאיר מקורי.</li>
-<li><b>סרטונים חכמים וכותרות QR:</b> בגלריית הסרטונים למטה תוכלו למיין לפי <b>הכי חיים 🔥</b> (ניתוח פריימים + שמע), לראות סטוריבורד של 6 פריימים, ולאשר בקליק כותרת עברית מוצעת ליד קוד ה-QR.</li>
+<li><b>עריכה חזותית בדף (במעבר עכבר או בגרירה):</b> העבירו עכבר מעל תמונה לחשיפת כפתורי <b>✕</b> (החלפה חכמה מאותו יום/מקום או הסרה), <b>?</b> (שאלה), <b>↪</b> (העברה לעמוד אחר — או גררו את התמונה ישירות לעמוד היעד!), <b>⬆</b> (הגדל), <b>🖼</b> (עמוד שלם), <b>✂</b> (חיתוך ידני אינטראקטיבי על <i>כל</i> תמונה) ו-<b>🔍</b> (הגדלה מלאה).</li>
+<li><b>מיקום בתוך העמוד והחלפת עמודים שלמים:</b> לחצו על תמונה כדי לבחור עמוד יעד, מיקום RTL (<b>ימין / מרכז / שמאל</b>), הדגשה (<b>⬆ גדול יותר / ⬇ קטן יותר / 🖼 עמוד שלם</b>), או להחליף מקומות (Swap). מתחת לכל מספר עמוד לחצו <b>⇄ החלף עמוד</b> להחלפת שני עמודים שלמים ב-2 קליקים.</li>
+<li><b>חיתוך אינטראקטיבי בגרירה (✂):</b> פתחו את חלון החיתוך (דרך תווית <b>✂ הצעת חיתוך</b> או כפתור <b>✂</b> על כל תמונה) וגררו את הידיות של המסגרת הצהובה לקבלת תצוגת אחרי חיה ומדויקת — תמיד באישור שלכם בלבד.</li>
+<li><b>מועדפי Google Photos (★) ורצפי צילומים (⧉):</b> תמונות מועדפות מסומנות בזהב <b>★</b>, ותמונות מרצף צילומים מציעות כפתור <b>⧉ +N</b> להחלפה בקליק אחד (וגם מקודמות בראש חלון ההחלפה החכמה).</li>
+<li><b>סרטונים, שיוך QR לעמוד וכריכה חיה:</b> בגלריית הסרטונים למטה (ממוינת לפי <b>הכי חיים 🔥</b> עם סטוריבורד של 6 פריימים וכותרות מוצעות בקליק) או בחלון ה-QR ניתן לשייך/להעביר/להסיר קוד QR מכל עמוד ולערוך כותרות. למעלה מחכה <b>סטודיו כריכה ושדרה</b> חי וגיליון <b>בדיקת סריקת QR בקנה מידה 1:1</b>.</li>
 </ul>
-התמונות מוצגות כברירת מחדל בגרסה המשופרת (<b>After tuning</b>; ניתן להשוות עם <b>Before</b> בסרגל). כל הסימונים והכותרות נשמרים בדפדפן! בסיום, לחצו על <b>Copy my marks</b> בתחתית המסך והדביקו לכאן בהודעה.
+התמונות מוצגות בגרסה המשופרת (<b>After tuning</b>). כאשר פועל <code>serve_plan.py</code>, כל הסימונים נשמרים אוטומטית לקובץ <code>marks.json</code> בדיסק (וניתנים גם להעתקה דרך <b>Copy my marks</b>).
 </div>"""
 else:
-    guide_note = """<div class="note"><b>How to review and mark the album:</b>
+    guide_note = """<div class="note"><b>How to edit and mark directly inside the album plan:</b>
 <ul style="margin:6px 0 0;padding-inline-start:20px;line-height:1.6">
-<li><b>Hover-only controls:</b> Hover over any photo (on spread pages or in the Photo Index) to reveal the Replace (<b>✕</b>), Question (<b>?</b>), Star (<b>★</b>), and Zoom (<b>🔍</b>) buttons.</li>
-<li><b>Google Photos Starred (★):</b> Items starred in Google Photos show a gold <b>★</b> badge, are prioritized &amp; protected from space cuts, and have their own filter in both indexes.</li>
-<li><b>1-Click Burst Alternatives (⧉):</b> Photos grouped from a rapid or cross-camera burst show a <b>⧉ +N</b> pill — click it to compare all shots side-by-side and swap in 1 click.</li>
-<li><b>Smart replace / remove / question / swap:</b> Click <b>✕</b> to immediately browse suggested replacements from the same day &amp; place (same-burst takes, ★ starred, and closest in time first) or remove without replacement; click <b>?</b> to flag a question; or click the photo for Before/After comparison and page Swap.</li>
-<li><b>Star candidate photos (★):</b> In the Photo Index at the bottom, hover any photo outside the album and click <b>★</b> to bookmark favorites.</li>
-<li><b>Enlarge high-res (🔍):</b> Click <b>🔍</b> to open the fullscreen high-resolution viewer from Google Photos (navigate with arrow keys or Esc).</li>
-<li><b>Optional suggested crops (✂):</b> Photos where a tighter crop would significantly improve framing show a <b>✂ Suggested crop</b> chip (never auto-applied). Click it to compare Before vs After and approve or keep original.</li>
-<li><b>Video liveliness &amp; QR titles:</b> In the Videos Gallery below, sort by <b>Liveliness 🔥</b> (multi-frame + audio analysis), preview 6-frame storyboards, and click a suggested title chip to fill the QR label live.</li>
+<li><b>Visual page &amp; photo editing (hover or drag):</b> Hover over any photo for Smart Replace (<b>✕</b> — opens candidates from the same day &amp; place, same-burst &amp; ★ starred first), Question (<b>?</b>), Move page (<b>↪</b> — or drag-and-drop onto another page!), Bigger (<b>⬆</b>), Full Page (<b>🖼</b>), Interactive Crop (<b>✂</b> on <i>any</i> photo), and Zoom (<b>🔍</b>).</li>
+<li><b>Within-page position &amp; whole-page swaps:</b> Click a photo to pick target page, RTL position (<b>Right / Center / Left</b>), prominence (<b>⬆ Bigger / ⬇ Smaller / 🖼 Full Page</b>), or page Swap. Under any page number, click <b>⇄ Swap page</b> twice to swap two whole pages.</li>
+<li><b>Draggable interactive crop (✂):</b> Click a <b>✂ Suggested crop</b> chip or <b>✂ Crop</b> on any photo to drag corners/edges of the yellow frame with live pixel &amp; aspect preview (strictly opt-in until you click Approve).</li>
+<li><b>Google Photos Starred (★) &amp; 1-Click Bursts (⧉):</b> Starred favorites show gold <b>★</b> badges; burst shots offer <b>⧉ +N</b> 1-click live switching.</li>
+<li><b>Video liveliness, QR page assignment &amp; Cover Studio:</b> Sort videos by <b>Liveliness 🔥</b> with 6-frame storyboards &amp; 1-click title chips, assign/move/remove any video QR page right from the Video Gallery, Video Modal, or enlarged QR modal; customize front cover &amp; spine live above, and print the <b>1:1 QR Scan-Test</b> sheet.</li>
 </ul>
-Photos are shown in their enhanced (<b>After tuning</b>) view by default (toggle <b>Show: After tuning</b> to compare with Before). All marks &amp; titles are saved in your browser — click <b>Copy my marks</b> at the bottom and paste the list in chat.
+Photos default to <b>After tuning</b>. When served via <code>serve_plan.py</code>, marks auto-save directly to <code>marks.json</code> on disk (and <b>Copy my marks</b> always exports the structured summary).
 </div>"""
 
 n_gp_starred_idx = sum(1 for p in photos if p["n"] in gp_starred_set)
@@ -1063,8 +1198,6 @@ html = f"""<!doctype html>
 .facts ol{{columns:2 380px;column-gap:28px;margin:6px 0 0;padding-inline-start:22px;font-size:15px;line-height:1.5}}
 .facts li{{break-inside:avoid;margin:0 0 6px}}
 .facts .src{{display:block;direction:ltr;text-align:right;color:var(--muted);font-size:11.5px}}
-.coverprev .coverbox{{position:relative;width:min(100%,560px)}} .coverprev img{{width:100%;border-radius:6px;display:block}}
-.coverprev .covertitle{{position:absolute;top:0.4%;left:0;right:21.4%}}
 .textpage.opening{{display:flex;flex-direction:column;gap:8px;justify-content:center;text-align:center;padding:8% 12%;line-height:1.5}}
 .textpage.opening b{{font-size:1.4em}} .textpage.opening i{{font-style:normal;color:var(--muted)}}
 .facts h3 small{{font-weight:400;color:var(--muted);font-size:13px}}</style>
@@ -1094,13 +1227,13 @@ html = f"""<!doctype html>
 <div class="card">
 <h3>Layout rules in this version</h3>
 <ul class="tight">
-<li><b>No cropping.</b> Each frame has the photo's own shape (16:9, 4:3, portrait, panorama). Pages are drawn to scale; average page fill is {sum(fills) / len(fills) * 100:.0f}%.</li>
+<li><b>No cropping.</b> Each frame has the photo's own shape (16:9, 4:3, portrait, panorama). Pages are drawn to scale; average page fill is {avg_fill_pct:.0f}%.</li>
 <li><b>In {escape(str(COMPANY))}:</b> {'frames use exact cm coordinates and titles/captions stay editable native text boxes (no boxes behind text).' if _comp_lower == 'picabook' else 'resize each frame to the size shown in the photo&apos;s details (cm), or turn off &quot;fill frame&quot;. Frames are exact, so nothing gets cut.'}</li>
 <li><b>Full pages and spreads</b> keep the photo's original ratio{' on a pure white page background' if globals().get('PAGE_BG_WHITE', True) else '. A blurred copy of the same photo fills the rest of the page and continues across the facing page'}.</li>
 <li><b>Portraits stay portrait.</b></li>
 <li><b>Lay-flat spreads:</b> when both pages show the same place, they're designed as one {2 * PW:g}×{PH_CM:g} cm canvas and photos may cross the middle. When a spread holds two places, each place gets its own area, and the border between them may sit off the fold.</li>
 <li><b>Place names in {LANG_NAME}</b>, plain text with no icons or symbols.</li>
-<li><b>Margins:</b> to close wide empty margins, a frame may trim at most 5% off one side of a photo. No important detail is lost at that size. Average page fill: {sum(fills) / len(fills) * 100:.0f}%.</li>
+<li><b>Margins:</b> to close wide empty margins, a frame may trim at most 5% off one side of a photo. No important detail is lost at that size. Average page fill: {avg_fill_pct:.0f}%.</li>
 <li><b>Order:</b> camera time{globals().get('ORDER_NOTE', ', with wrong camera clocks fixed')}. Photos from the same place (drone shots too) are grouped.</li>
 <li><b>Big photo every 5–7 pages</b> ({n_hero} full pages, {n_spread} spreads{f', map on page {map_page_no}' if map_page_no else ''}).</li>
 <li><b>Tuning:</b> per-photo brightness / contrast / saturation (shown <b>After tuning</b> by default; click <b>Show: After tuning</b> to compare with Before).</li>
@@ -1127,6 +1260,7 @@ html = f"""<!doctype html>
   <button id="ba" class="on">Show: After tuning</button>
   <span class="muted">Jump to page</span><input type="search" id="jump" placeholder="e.g. 48">
   {f'<button type="button" id="jump-crop" class="btn-crop-jump">✂ {n_scrops} {"הצעות חיתוך" if LANG == "he" else "suggested crops"}</button>' if n_scrops else ''}
+  {qr_sheet_btn_html}
   <a class="btn" href="#index">Photo index ↓</a>
   <a class="btn" href="#videos" style="background:#047857;color:#fff">{jump_vids}</a>
 </div>
@@ -1152,7 +1286,7 @@ html = f"""<!doctype html>
 {video_section_html}
 </div>
 
-<div class="markbar" id="markbar"><span id="markcount">No marks yet</span><button id="copy">Copy my marks</button><button id="clear">Clear</button></div>
+<div class="markbar" id="markbar"><span id="markcount">No marks yet</span><span id="save-status" class="save-status"></span><button id="copy">Copy my marks</button><button id="clear">Clear</button></div>
 
 <!-- Fullscreen High-Res Photo Lightbox -->
 <div class="photolb" id="photolb">
@@ -1200,7 +1334,7 @@ html = f"""<!doctype html>
   </div>
 </div>
 
-<!-- Optional Suggested Crop Before / After Modal -->
+<!-- Interactive Draggable Crop Before / After Modal -->
 <div class="croplb" id="croplb">
   <div class="croplb-card" dir="{'rtl' if LANG == 'he' else 'ltr'}">
     <div class="croplb-head">
@@ -1216,26 +1350,39 @@ html = f"""<!doctype html>
     </div>
     <div class="croplb-cmp">
       <div class="crop-panel">
-        <div class="crop-panel-lbl">{'לפני · תמונה מקורית' if LANG == 'he' else 'Before · Original'}</div>
+        <div class="crop-panel-lbl">{'לפני · גררו את המסגרת או הידיות לדיוק החיתוך' if LANG == 'he' else 'Before · Drag box or handles to adjust crop'}</div>
         <div class="crop-canvas-wrap">
           <div class="crop-stage" id="croplb-stage">
-            <img id="croplb-before" src="" alt="Before crop">
-            <div class="crop-guide" id="croplb-guide"></div>
+            <img id="croplb-before" src="" alt="Before crop" draggable="false">
+            <div class="crop-guide" id="croplb-guide">
+              <div class="crop-thirds"></div>
+              <span class="ch ch-nw" data-h="nw"></span>
+              <span class="ch ch-ne" data-h="ne"></span>
+              <span class="ch ch-sw" data-h="sw"></span>
+              <span class="ch ch-se" data-h="se"></span>
+              <span class="ch ch-n" data-h="n"></span>
+              <span class="ch ch-s" data-h="s"></span>
+              <span class="ch ch-w" data-h="w"></span>
+              <span class="ch ch-e" data-h="e"></span>
+            </div>
           </div>
         </div>
       </div>
       <div class="crop-panel">
-        <div class="crop-panel-lbl crop-after-lbl">{'אחרי · הצעת חיתוך (אופציונלי)' if LANG == 'he' else 'After · Suggested crop (optional)'}</div>
+        <div class="crop-panel-lbl crop-after-lbl">{'אחרי · תצוגת חיתוך חיה (אופציונלי)' if LANG == 'he' else 'After · Live crop preview (optional)'}</div>
         <div class="crop-canvas-wrap">
-          <img class="crop-after-img" id="croplb-after" src="" alt="After suggested crop">
+          <canvas class="crop-after-canvas" id="croplb-after-canvas"></canvas>
+          <img class="crop-after-img" id="croplb-after" src="" alt="After crop" style="display:none">
         </div>
+        <div class="crop-live-coords" id="croplb-coords"></div>
       </div>
     </div>
     <div class="croplb-foot">
-      <input type="text" id="croplb-note" dir="auto" placeholder="{'הערה אופציונלית על החיתוך (למשל: לחתוך פחות מלמעלה)...' if LANG == 'he' else 'Optional note on crop (e.g. leave more sky on top)...'}">
+      <input type="text" id="croplb-note" dir="auto" placeholder="{'הערה אופציונלית על החיתוך (למשל: להשאיר יותר שמיים למעלה)...' if LANG == 'he' else 'Optional note on crop (e.g. leave more sky on top)...'}">
       <div class="croplb-actions">
         <button type="button" class="croplb-btn approve" id="croplb-approve">{'✓ אשר חיתוך' if LANG == 'he' else '✓ Approve crop'}</button>
         <button type="button" class="croplb-btn decline" id="croplb-decline">{'✕ שמור מקורי (ללא חיתוך)' if LANG == 'he' else '✕ Keep original (no crop)'}</button>
+        <button type="button" class="croplb-btn reset-sug" id="croplb-reset-sug" style="display:none">{'↩ איפוס להצעה המקורית' if LANG == 'he' else '↩ Reset to suggested box'}</button>
         <button type="button" class="croplb-btn reset" id="croplb-reset">{'איפוס' if LANG == 'he' else 'Reset'}</button>
       </div>
     </div>
@@ -1246,17 +1393,22 @@ html = f"""<!doctype html>
 <textarea id="copybox" aria-label="Marks to copy"></textarea>
 <script>
 const STORE_KEY = {json.dumps(STORE_KEY)};
+const LANG = {json.dumps(LANG)};
 const D = {json.dumps(data, ensure_ascii=False)};
 const I = {json.dumps(imgs)};
 const CROP_IMGS = {json.dumps(crop_imgs)};
 const V_STRIPS = {json.dumps(v_strips)};
 const S = {json.dumps(SEC, ensure_ascii=False)};
 const V = {json.dumps(video_list, ensure_ascii=False)};
+const PAGE_LIST = {json.dumps(page_list, ensure_ascii=False)};
+const COVER_DEFAULTS = {json.dumps(cover_defaults, ensure_ascii=False)};
 {JS}
 </script>
 </body>
 </html>
 """
-open(OUTPUT_HTML, "w").write(html)
-print("ok", round(len(html) / 1e6, 1), "MB")
+os.makedirs(os.path.dirname(OUTPUT_HTML) or ".", exist_ok=True)
+open(OUTPUT_HTML, "w", encoding="utf-8").write(html)
+print("ok", OUTPUT_HTML, round(len(html) / 1e6, 1), "MB")
+
 

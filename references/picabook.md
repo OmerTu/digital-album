@@ -82,19 +82,23 @@ For a book of `P` pages (where `P` is even, `24 <= P <= 100`, step `4`), the bot
 Before generating final QR codes, make sure every selected video has a standalone Android-safe link in `VIDEO_LINKS` / `QR_CODES` (Google Photos: open video → **Share** → **Create link** → **Create link** → **Copy**; never the album-item `/share/.../photo/...` URL). Then run from the album folder:
 ```bash
 python3 make_upload_set.py
-python3 make_qr.py
-python3 picabook_layout.py
+python3 make_qr.py            # also writes ready/qr-test-sheet.html (1:1 2.5x2.5 cm scan-test sheet)
+python3 picabook_layout.py    # diffs against ready/picabook_pushed.json when present
 python3 make_html.py
 python3 check_book.py
 ```
 This writes:
-- `ready/upload/*.jpg` and `ready/upload/batches.json` (tuned full-res photos + pre-composed `fullpage`/`spread` blurred-fill images + `003_map.jpg` at 29×22 / 58×22 cm, 300 dpi).
-- `ready/picabook_layout.json` — every spread's exact `editor_index`, `label`, photo `frames` (`x, y, w, h` in cm + filename), native `texts` (`text, font, size_pt, bold, align, dir, color, shadow, x, y, w, h` in cm), and `qrs` (`url, title_he, x, y, s` in cm).
+- `ready/upload/*.jpg` and `ready/upload/batches.json` (tuned full-res photos + pre-composed `fullpage`/`spread` blurred-fill images + `003_map.jpg` at `PW × PH` / `2*PW × PH` cm, 300 dpi).
+- `ready/qr-test-sheet.html` — 1:1 physical `2.5 × 2.5 cm` printable QR scan-test sheet (with 10 cm calibration ruler and Android-safe link badges).
+- `ready/picabook_layout.json` — every spread's exact `editor_index`, `label`, dynamic format tag (e.g. `Panoramic_29x22`, `Portrait_22x30`), photo `frames` (`x, y, w, h` in cm + filename), native `texts` (`text, font, size_pt, bold, align, dir, color, shadow, x, y, w, h` in cm — including `SPINE_SIZE_PT`, `SPINE_COLOR`, `COVER_BG_COLOR`), `qrs` (`url, title_he, x, y, s` in cm), and `changed_editor_indices` (when `ready/picabook_pushed.json` exists).
+
+> **Multi-format variants (e.g. `22×30` Portrait alongside `29×22` Panoramic):**
+> Export the approved photo/video selection once (`python3 build_plan.py --export-selection` → `selection.json`), add a `"portrait"` entry under `VARIANTS` in `album_config.py` (or create `album_config_portrait.py`), and pass `--variant portrait` through the pipeline (`build_plan.py --variant portrait --selection selection.json` → `layout_pages.py --variant portrait` → `make_upload_set.py --variant portrait` → `picabook_layout.py --variant portrait` → `make_html.py --variant portrait` → `check_book.py --variant portrait`). All variant outputs stay cleanly isolated under `variants/portrait/` while reusing shared `originals/`.
 
 ### 2. One-time project creation & sign-in (user signs in)
 1. On `https://www.picabook.co.il/HE-IL/Albums.asp?type=0`, select:
    - **"עיצוב חכם ללא תבנית"** (clean blank white template) — or the user's chosen theme
-   - Format: **`פנורמי 29x22 ס״מ`** · Cover: **`הדפסת יהלום`** · Direction: **`פתיחה עברית`**
+   - Format: **`פנורמי 29x22 ס״מ`** (or the variant's format, e.g. **`פורטרט 22x30 ס״מ`**) · Cover: **`הדפסת יהלום`** · Direction: **`פתיחה עברית`**
    - Project Name: plain letters/numbers/spaces **only** (Picabook's validator rejects `'$@#*()%^""/|&\`).
 2. Click **"קדימה, התחילו לעצב"** and pause so the user signs in (`UserLoginIframe.asp`). Never enter credentials.
 3. Once `https://editor.picabook.co.il/?open=<GUID>` loads, check the page count in the bottom filmstrip. If `P > 24`, click `.icon_addpages` (`+` at the bottom filmstrip), choose `+(P - 24) עמודים` (in multiples of 4, up to `+76` = 100 pages), and confirm.
@@ -109,9 +113,9 @@ This writes:
 You have two automation paths depending on the browser tool connected:
 
 #### Path A · Antigravity Browser Subagent (`/browser` — Playwright UI batching)
-Work spread by spread (or only changed spreads), batching operations per spread in a single script step:
+Work spread by spread (or only `changed_editor_indices` from `ready/picabook_layout.json`), batching operations per spread in a single script step:
 1. **Select spread:** click `#page-thumbnails page-thumbnail` with heading matching `spread.label` (e.g. `כריכה`, `עמוד 1`, `עמוד 2 - 3`, …, `עמוד 100`).
-2. **Background:** white `#FFFFFF` is already default; if a custom background colour or image is configured, set it in the `רקע` tab (`Apply to Spread` / `Left` / `Right`).
+2. **Background:** white `#FFFFFF` is already default; if a custom background colour or image is configured (or `COVER_BG_COLOR` on `כריכה`), set it in the `רקע` tab (`Apply to Spread` / `Left` / `Right`).
 3. **Photo frames (`spread.frames`):**
    - Drag the matching thumbnail (by filename) onto `.canvas-container` (or click `תבנית תמונה` to add a frame and drop the photo into it).
    - Select the frame on `.upper-canvas` and set its exact **`x`, `y`, `w`, `h` in cm** via the right-panel `input.inputsDimsPos` fields (or proportional canvas drag: `px = canvasBox.x + (cm / canvas_w_cm) * canvasBox.width`).
@@ -124,19 +128,29 @@ Work spread by spread (or only changed spreads), batching operations per spread 
    - Position & size the QR element to `(q.x, q.y, q.s, q.s)` cm, bring to front (`שכבות` → top layer), and place the paired `qr_caption` native `Heebo Unicode` text box from `spread.texts` right next to it with `q.title_he`.
 6. **Save every few spreads:** press `Control+s` / `Meta+s` (triggers `POST /api/v1/Project/SaveProjectComplete` + `SaveComplete`) and click **`אישור`** on `"הפרוייקט נשמר בהצלחה"`.
 
-#### Path B · Chrome DevTools MCP / Console JS (`scripts/picabook_apply.js`)
-When connected with full JS evaluation (`evaluate_script` or browser console):
-1. Inject `scripts/picabook_apply.js` (defines `window.claudePicabook`) and load `ready/picabook_layout.json`.
-2. Run `claudePicabook.inspect()` to verify captured project state, Fabric canvases, and uploaded image map.
-3. Run `await claudePicabook.applySpread(editorIndex)` (or `applyAll({only: [...]})`) to populate Fabric.js frames, native `Heebo Unicode` `Textbox` objects, and QR elements at exact cm coordinates, then trigger save (`Ctrl+S` / `claudePicabook.save()`), reload, and run `claudePicabook.check()`.
+#### Path B · Deterministic Console / DevTools JS (`scripts/picabook_apply.js`)
+When connected with full JS evaluation (`evaluate_script` or browser console), `scripts/picabook_apply.js` exposes `window.claudePicabook` for deterministic, resumable, diff-aware pushes:
+1. **Inject & load:** inject `scripts/picabook_apply.js`, then load `ready/picabook_layout.json` via `claudePicabook.loadLayout(layoutObj)`. Optionally load previous state (`claudePicabook.loadPushed(pushedObj)`, `claudePicabook.loadProgress(progressObj)`) or connect the local bridge (`await claudePicabook.setLocalBridgeUrl('http://127.0.0.1:<port>')` when `serve_plan.py` is running) so `ready/picabook_progress.json` and `ready/picabook_pushed.json` persist automatically to disk!
+2. **Inspect:** run `claudePicabook.inspect()` to verify captured project state, Fabric canvases, filmstrip thumbnails, and uploaded image URLs/filenames.
+3. **Diff-aware check before re-pushing (`diffSpread` / `diffAll`):**
+   - Run `await claudePicabook.diffAll()` to compare live Picabook canvas objects against `ready/picabook_pushed.json` (`0.15 cm` tolerance for position/size, plus text content and photo filename checks).
+   - Any spread the user manually tweaked in Picabook is flagged **`manually_edited: true`** and **skipped automatically** by `applySpread` / `applyAll` unless `{ force: true }` is explicitly passed.
+4. **Apply with checkpoint / resume (`applySpread`, `applyAll`, `save`):**
+   - `await claudePicabook.applySpread(editorIndex, { force: false })` — activates the spread thumbnail, turns off Smart-Book auto-reflow, applies cover background color if configured, places photo frames, native `Heebo Unicode` textboxes (including rotated spine text & shadows), and top-layer QR elements at exact cm coordinates, verifies counts/bounds, and updates the pushed snapshot.
+   - `await claudePicabook.save()` — dismisses any 25-second auto-save prompt, triggers `Ctrl+S` / save button, waits for `SaveProjectComplete` HTTP 200, and auto-clicks `אישור` on `"הפרוייקט נשמר בהצלחה"`.
+   - `await claudePicabook.applyAll({ only, skip, saveEvery: 3, resume: true, force: false })` — iterates spreads in order, skips spreads already marked `"done"` in `picabook_progress.json` (clean resume after any crash/disconnect/refresh), skips `manually_edited` spreads by default, saves every `saveEvery` spreads, and writes progress after each spread.
+5. **Surgical property-only patchers (preserve manual edits!):**
+   - `await claudePicabook.patchQRs({ sizeCm: 2.5, yCm: 0.65, xCm, only, skip })` — resizes/repositions existing QR elements and shifts paired `qr_caption` boxes cleanly across spreads **without touching or resetting manually adjusted photo frames or text**.
+   - `await claudePicabook.patchMargins({ insetCm: 1.5, only, skip })` — adjusts photo frames to respect new edge margins without deleting manual edits.
+6. **Persist snapshots & verify:** if not using the local bridge, save `claudePicabook.exportPushed()` → `ready/picabook_pushed.json` and `claudePicabook.exportProgress()` → `ready/picabook_progress.json`, reload the editor tab, and run `claudePicabook.check()`.
 
 ---
 
 ## Things That Bite (Verified in Live Web 4.0 Editor)
-- **Smart-Book toggle (`smartbook-component`):** Picabook's smart-layout mode is ON by default (`mat-slide-toggle.mat-checked` at top-left of the spread stage). Leave it OFF on spreads you position manually — otherwise adding/deleting an item auto-rearranges the whole spread!
+- **Smart-Book toggle (`smartbook-component`):** Picabook's smart-layout mode is ON by default (`mat-slide-toggle.mat-checked` at top-left of the spread stage). Leave it OFF on spreads you position manually — otherwise adding/deleting an item auto-rearranges the whole spread! (`claudePicabook.applySpread` automatically disables it.)
 - **`div.textEditDisableRB` overlay on the right sidebar:** Clicking `טקסט` in the left toolbar shows the text sidebar *covered* by `.textEditDisableRB` until you click/double-click the text box on the canvas to focus it. Always click the text box on canvas before interacting with `<text-props-editor-component>`.
-- **25-second auto-save prompt:** Picabook periodically pops up `"הפרוייקט ישמר בעוד 25 שניות"` and `"הפרוייקט נשמר בהצלחה"` (`אישור`). Dismiss those dialogs if they appear mid-step so they don't intercept clicks.
-- **Cover Front vs Back sides:** On the flat **`כריכה`** spread (highest index), **`כריכה קידמית` (Front Cover) is the LEFT half (`x: 0 .. 29 cm`)** and **`כריכה אחורית` (Back Cover) is the RIGHT half (`x: 29 .. 58 cm`)**, with the **`שדרה` (Spine)** down the center! Do not accidentally place the front cover photo on the right half.
+- **25-second auto-save prompt:** Picabook periodically pops up `"הפרוייקט ישמר בעוד 25 שניות"` and `"הפרוייקט נשמר בהצלחה"` (`אישור`). Dismiss those dialogs if they appear mid-step so they don't intercept clicks (`claudePicabook.save()` and `dismissDialogs()` handle these automatically).
+- **Cover Front vs Back sides:** On the flat **`כריכה`** spread (highest index), **`כריכה קידמית` (Front Cover) is the LEFT half (`x: 0 .. PW cm`)** and **`כריכה אחורית` (Back Cover) is the RIGHT half (`x: PW .. 2*PW cm`)**, with the **`שדרה` (Spine)** down the center! Do not accidentally place the front cover photo on the right half.
 - **Filmstrip order is reversed (`0` = last page, `N-1` = cover):** Always match spreads by their `<h3>` label (`כריכה`, `עמוד 1`, `עמוד 2 - 3`, …) or `editor_index = (P // 2 + 1)` down to `0` from `ready/picabook_layout.json`.
 - **Project name special characters:** When creating the project on `Albums.asp`, never put quotes, `&`, `/`, `-` or symbols matching `/['$@#*()%^\""/|&\\]/` in the project title — the wizard blocks submission.
 - **One editor tab only:** Having the same project open in two tabs will overwrite saves.

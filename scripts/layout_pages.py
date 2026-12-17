@@ -42,6 +42,8 @@ INTRO_TEXT_BOX = True  # False: the motorhome intro spread has no text box (its 
 SPREAD_3_PLACES = False  # True: spreads with 3 places are laid out as one canvas with 3 areas
 TEXT_HALF: dict[str, dict] = {}
 BIGGER: list[tuple[int, int]] = []  # (a, b): photo a gets a bigger frame than b (layout is recomputed, not refitted)
+SMALLER: set[int] = set()  # photos preferred to get a smaller frame on their page
+PHOTO_POSITIONS: dict[int, str] = {}  # photo # -> "right" | "center" | "left" preference within page
 FILL_PICKS: list[int] = []
 LOCK_FILE = ""  # when the book is locked, the fill-up may only re-add FILL_PICKS
 import os, sys  # noqa: E401
@@ -51,6 +53,9 @@ try:
     from album_config import *  # noqa: F401,F403  (per-album settings; run from the album folder)
 except ImportError:
     pass
+import variant_utils as VU  # noqa: E402
+_V_ARGS = VU.parse_variant_args()
+_V_PATHS = VU.apply_variant_to_namespace(globals(), _V_ARGS["variant"])
 from album_presets import resolve_preset  # noqa: E402
 _P = resolve_preset(globals())
 PW = float(PW) if PW is not None else (29.0 if str(COMPANY).lower() == "picabook" else 30.0)
@@ -69,10 +74,16 @@ EFF_NO_TITLES = bool(_P["NO_PAGE_TITLES"])
 EFF_MAX_PER_PAGE = int(_P["MAX_PHOTOS_PER_PAGE"])
 BOX = BOX or (EFF_MARGIN_X, EFF_HEADER_MARGIN_TOP, round(PW - 2 * EFF_MARGIN_X, 2), round(PH - EFF_HEADER_MARGIN_TOP - EFF_MARGIN_BOTTOM, 2))
 SPREAD_BOX = SPREAD_BOX or (EFF_MARGIN_X, EFF_HEADER_MARGIN_TOP, round(2 * PW - 2 * EFF_MARGIN_X, 2), round(PH - EFF_HEADER_MARGIN_TOP - EFF_MARGIN_BOTTOM, 2))
-INTRO_BOX = INTRO_BOX or (EFF_MARGIN_X, EFF_HEADER_MARGIN_TOP, round(PW - 13.2, 2), round(PH - EFF_HEADER_MARGIN_TOP - EFF_MARGIN_BOTTOM, 2))
-INTRO_SPREAD_BOX = INTRO_SPREAD_BOX or (EFF_MARGIN_X, EFF_HEADER_MARGIN_TOP, round(2 * PW - 13.4, 2), round(PH - EFF_HEADER_MARGIN_TOP - EFF_MARGIN_BOTTOM, 2))
-TEXT_BOX = TEXT_BOX or (EFF_MARGIN_X, EFF_HEADER_MARGIN_TOP, round(PW - 16.4, 2), round(PH - EFF_HEADER_MARGIN_TOP - EFF_MARGIN_BOTTOM, 2))
+INTRO_BOX = INTRO_BOX or (EFF_MARGIN_X, EFF_HEADER_MARGIN_TOP, round(max(6.0, PW - 13.2), 2), round(PH - EFF_HEADER_MARGIN_TOP - EFF_MARGIN_BOTTOM, 2))
+INTRO_SPREAD_BOX = INTRO_SPREAD_BOX or (EFF_MARGIN_X, EFF_HEADER_MARGIN_TOP, round(max(12.0, 2 * PW - 13.4), 2), round(PH - EFF_HEADER_MARGIN_TOP - EFF_MARGIN_BOTTOM, 2))
+TEXT_BOX = TEXT_BOX or (EFF_MARGIN_X, EFF_HEADER_MARGIN_TOP, round(max(5.5, PW - 16.4), 2), round(PH - EFF_HEADER_MARGIN_TOP - EFF_MARGIN_BOTTOM, 2))
 layout.BIGGER = list(BIGGER)
+layout.SMALLER = {int(x) for x in (SMALLER or set()) if str(x).lstrip("-").isdigit()}
+layout.POS_HINTS = {
+    int(k): str(v).strip().lower()
+    for k, v in (PHOTO_POSITIONS or {}).items()
+    if str(k).lstrip("-").isdigit() and str(v).strip().lower() in ("right", "center", "left")
+}
 
 
 def _pages_with_top_header(pages: list[dict]) -> set[int]:
@@ -241,7 +252,8 @@ def spread_layout(groups: list[list[int]], asp: dict[int, float], ph: dict[int, 
 
 def main() -> None:
     """Compute rects for all pages."""
-    plan = json.load(open("plan.json"))
+    plan_path = _V_PATHS["plan"]
+    plan = json.load(open(plan_path))
     pages = plan["pages"]
     ph = {p["n"]: p for p in plan["photos"]}
     asp = {n: p["w"] / p["h"] for n, p in ph.items()}
@@ -390,12 +402,14 @@ def main() -> None:
             page_of.setdefault(n, pg["no"])
     for p in plan["photos"]:
         p["page"] = page_of.get(p["n"]) if p["keep"] else None
-    json.dump(plan, open("plan.json", "w"), ensure_ascii=False, indent=1)
+    json.dump(plan, open(plan_path, "w"), ensure_ascii=False, indent=1)
     fills = [pg["fill"] for pg in pages if "fill" in pg]
     small = sorted({(r["n"], r["w"], r["h"]) for pg in pages for r in pg.get("rects", []) if max(r["w"], r["h"]) < 7})
+    v_lbl = f" [variant={_V_PATHS['variant']}]" if _V_PATHS["variant"] else ""
+    avg_fill = round(sum(fills) / len(fills), 2) if fills else 0.0
     print("added to fill wide spreads:", filled)
     print("swaps applied:", done_swaps)
-    print("merged spreads", merged, "avg fill", round(sum(fills) / len(fills), 2), "small photos", small)
+    print(f"merged spreads{v_lbl}", merged, "avg fill", avg_fill, "small photos", small)
 
 
 if __name__ == "__main__":

@@ -69,9 +69,10 @@ NO_AUTO_PROMOTE = False  # True = only use explicit FORCE_HERO / SPREAD_FORCE fu
 COVER_TITLE_HE = "Our trip"  # first line of the cover title (any language)
 COVER_SUB_HE = "2026"  # second line, half size
 SPINE_TEXT_HE = ""  # spine text (defaults to "COVER_TITLE_HE · COVER_SUB_HE" when empty)
-SPINE_COLOR = "#1F2328"  # native spine text hex colour in Picabook
-SPINE_SIZE_PT = 14  # native spine font size in Picabook
-COVER_BG_COLOR = "#FFFFFF"  # cover spread background hex colour in Picabook
+SPINE_COLOR = "#1F2328"  # native spine text hex colour in Picabook (live-editable in Cover & Spine Studio)
+SPINE_SIZE_PT = 14  # native spine font size in pt (9..18, live-editable in Cover & Spine Studio)
+COVER_BG_COLOR = "#FFFFFF"  # flat cover wrap & spine background hex colour in Picabook
+COVER_TITLE_COLOR = "#FFFFFF"  # front cover native title/subtitle colour over cover photo
 COVER_SRC = ""  # full-size cover photo (or the user's RAW export)
 COVER_RATIO = 29.0 / 22.0  # front cover shape (Picabook Panoramic: 29/22; Lupa Panoramic Large: 3900/2860)
 COVER_LEFT = None  # px cut on the left (None = evenly from both sides); move so the sky lands under the title
@@ -93,9 +94,12 @@ SPREAD_FORCE: set[int] = set()  # double-page spread (drone shots, panoramas)
 NOTES: dict[int, str] = {}  # notes shown on a photo in the plan
 CAPTIONS: dict[int, str] = {}  # optional short printed caption per photo # (native editable text box in Picabook)
 SWAPS: list[tuple[int, int]] = []  # applied in order, after layout
+PAGE_SWAPS: list[tuple[int, int]] = []  # whole-page swaps in plan page numbers, e.g. [(12, 16)]
 FILL_PICKS: list[int] = []
 BIGGER: list[tuple[int, int]] = []  # (a, b): a gets the bigger frame
+SMALLER: set[int] = set()  # photos marked Smaller (prefers smaller/secondary slot on their page)
 SAME_SIZE: list[tuple[int, int]] = []
+PHOTO_POSITIONS: dict[int, str] = {}  # optional RTL horizontal hint per photo #: "right" | "center" | "left"
 PAGE_MAX: dict[str, int] = {}  # section -> max photos per page (never exceeds 5)
 PAGE_CHUNKS: dict[str, list[list[int]]] = {}  # explicit section photo grouping per page: {"S02": [[1,2,3], [4,5]]}
 ORDER_BEFORE: dict[int, int] = {}  # photo a goes right before photo b (story exceptions; never fake times)
@@ -104,7 +108,22 @@ ORDER_NOTE = ", with wrong camera clocks fixed"
 LOCK_FILE = ""  # "plan_locked.json" once the user approved the book: no automatic reshuffles after that
 TEXT_HALF: dict = {}  # section -> {"photos": [...], "title": "", "text": ""}: half a spread of text
 SPREAD_3_PLACES = True
+ASPECT_AWARE_SPLIT = True  # optimize +-1 page split boundaries using layout.py fill scores
+NO_FACING_HEROES = True  # avoid two full-page heroes facing each other on the same spread unless both are in FORCE_HERO
 STORE_KEY = "album-marks-r1"  # change every review round, so old marks don't come back
+
+# ---- multi-format variants (shared selection across e.g. 29x22 Panoramic & 22x30 Portrait) -----------------
+SELECTION_FILE = ""  # optional path to shared selection.json (or pass --selection selection.json on CLI)
+EXPORT_SELECTION = False  # True (or --export-selection) writes selection.json from the default build
+VARIANTS: dict[str, dict] = {
+    # "portrait": {
+    #     "PW": 22.0,
+    #     "PH": 30.0,
+    #     "COVER_RATIO": 22.0 / 30.0,
+    #     "STORE_KEY": "album-marks-portrait-r1",
+    #     "ALBUM_TITLE": "Our trip · Portrait 22x30",
+    # },
+}
 
 # ---- Google Photos Starred (★) priority, family balance & video analysis (Phase 2) -------------------------
 GP_STARRED: set[int] = set()  # optional manual additions to Google Photos Starred (★) photo/video numbers

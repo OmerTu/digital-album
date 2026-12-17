@@ -106,6 +106,155 @@ def prepare(src: str, out: str, when: datetime, bg: tuple = TEAL, dark: tuple = 
     return full
 
 
+def _img_data_uri(path: str) -> str:
+    import base64
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    mime = "image/png" if path.lower().endswith(".png") else "image/jpeg"
+    return f"data:{mime};base64,{base64.b64encode(raw).decode()}"
+
+
+def _is_standalone_gphotos(url: str) -> bool:
+    return bool(re.search(r"https?://photos\.app\.goo\.gl/", url or "", re.I))
+
+
+def write_qr_test_sheet(
+    entries: list[dict],
+    out_path: str = "ready/qr-test-sheet.html",
+    lang: str = "he",
+    album_title: str = "",
+) -> str:
+    """Generate a self-contained 1:1 physical print scale (2.5 x 2.5 cm) QR scan-test sheet."""
+    from html import escape
+
+    is_he = str(lang).lower() == "he"
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    n_total = len(entries)
+    n_bad = sum(1 for e in entries if e["is_album_item"])
+    n_safe = n_total - n_bad
+
+    cards_html: list[str] = []
+    for idx, e in enumerate(entries, 1):
+        img_uri = _img_data_uri(e["file"]) if os.path.exists(e["file"]) else ""
+        url = e["url"]
+        if e["is_album_item"]:
+            badge = (
+                "<span class='badge bad'>⚠ קישור אלבום (ייפתח לאלבום באנדרואיד) — נדרש photos.app.goo.gl</span>"
+                if is_he
+                else "<span class='badge bad'>⚠ album-item link (opens main album on Android)</span>"
+            )
+        elif _is_standalone_gphotos(url):
+            badge = "<span class='badge ok'>✓ standalone photos.app.goo.gl</span>"
+        else:
+            badge = "<span class='badge ok'>✓ direct link</span>"
+
+        page_lbl = f"עמוד {e['page']}" if is_he else f"Page {e['page']}"
+        vid_lbl = (f" · סרטון #{e['video_n']}" if is_he else f" · Video #{e['video_n']}") if e.get("video_n") else ""
+        size_note = f"{e['size_cm']:.2g} × {e['size_cm']:.2g} cm" if e.get("size_cm") else "2.5 × 2.5 cm"
+        title_txt = e.get("title") or e.get("note") or os.path.basename(e["file"])
+        cards_html.append(
+            f"<div class='qr-card{' warn' if e['is_album_item'] else ''}'>"
+            f"  <div class='qr-box' title='Exact 2.5 × 2.5 cm physical print scale'>"
+            f"    <img src='{img_uri}' alt='QR #{idx}'>"
+            f"  </div>"
+            f"  <div class='qr-info'>"
+            f"    <div class='qr-head'><b>{escape(page_lbl)}{escape(vid_lbl)}</b> <span class='sz'>(1:1 test: 2.5×2.5 cm · book: {escape(size_note)})</span></div>"
+            f"    <div class='qr-title' dir='auto'>{escape(title_txt)}</div>"
+            f"    <div class='qr-badge-row'>{badge}</div>"
+            f"    <div class='qr-url'><a href='{escape(url)}' target='_blank' rel='noopener noreferrer'>{escape(url)}</a></div>"
+            f"    <label class='qr-check'><input type='checkbox'> {'נסרק ונפתח תקין בטלפון' if is_he else 'Scanned & verified on phone'}</label>"
+            f"  </div>"
+            f"</div>"
+        )
+
+    title_hdr = (
+        f"גיליון בדיקת סריקת QR בקנה מידה 1:1 (2.5 × 2.5 ס״מ)"
+        if is_he
+        else "1:1 Printable QR Scan-Test Sheet (2.5 × 2.5 cm)"
+    )
+    sub_hdr = (
+        "הדפיסו ב-100% (ללא התאמה לעמוד / Fit to page) וסרקו כל קוד בטלפון לפני ההדפסה בפיקאבוק. בדקו שסרגל הכיול למטה מודד בדיוק 10 ס״מ."
+        if is_he
+        else "Print at 100% / Actual Size (disable Fit-to-Page) and scan every code on a phone before ordering. Verify the ruler below measures exactly 10 cm."
+    )
+    summary = (
+        f"{n_total} קודי QR · {n_safe} תקינים לאנדרואיד · {n_bad} דורשים קישור עצמאי"
+        if is_he
+        else f"{n_total} QR codes · {n_safe} Android-safe · {n_bad} need standalone link"
+    )
+    ticks = "".join(f"<span>{cm}</span>" for cm in range(1, 11))
+
+    html = f"""<!doctype html>
+<html lang="{'he' if is_he else 'en'}" dir="{'rtl' if is_he else 'ltr'}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{escape(title_hdr)}{(' · ' + escape(album_title)) if album_title else ''}</title>
+<style>
+@page {{ size: A4; margin: 1.2cm; }}
+* {{ box-sizing: border-box; }}
+body {{ margin: 0; padding: 20px; font: 13.5px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Heebo, Arial, sans-serif; color: #111827; background: #f8fafc; }}
+.sheet {{ max-width: 19cm; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px 24px; }}
+.top {{ display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; border-bottom: 1.5px solid #e2e8f0; padding-bottom: 12px; margin-bottom: 14px; }}
+h1 {{ margin: 0 0 4px; font-size: 20px; }}
+.sub {{ color: #475569; font-size: 12.5px; max-width: 680px; }}
+.summary {{ margin-top: 6px; font-weight: 700; font-size: 13px; color: {'#b91c1c' if n_bad else '#047857'}; }}
+.print-btn {{ padding: 9px 18px; border-radius: 8px; border: none; background: #047857; color: #fff; font-weight: 700; font-size: 13.5px; cursor: pointer; }}
+.print-btn:hover {{ background: #059669; }}
+.ruler-wrap {{ margin: 10px 0 18px; }}
+.ruler-lbl {{ font-size: 11px; color: #64748b; margin-bottom: 3px; }}
+.ruler {{ width: 10cm; height: 0.55cm; border: 1px solid #1e293b; display: grid; grid-template-columns: repeat(10, 1cm); direction: ltr; background: repeating-linear-gradient(90deg, #f1f5f9 0 1cm, #fff 1cm 2cm); }}
+.ruler span {{ border-right: 1px solid #475569; font-size: 9px; text-align: right; padding-right: 2px; line-height: 0.52cm; color: #334155; }}
+.grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(8.2cm, 1fr)); gap: 12px; }}
+.qr-card {{ display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; break-inside: avoid; page-break-inside: avoid; }}
+.qr-card.warn {{ border-color: #f87171; background: #fef2f2; }}
+.qr-box {{ width: 2.5cm; height: 2.5cm; min-width: 2.5cm; min-height: 2.5cm; flex: 0 0 2.5cm; border: 0.5pt dashed #cbd5e1; padding: 0; display: flex; align-items: center; justify-content: center; background: #fff; }}
+.qr-box img {{ width: 2.5cm; height: 2.5cm; display: block; image-rendering: pixelated; }}
+.qr-info {{ min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }}
+.qr-head {{ font-size: 12.5px; }}
+.qr-head .sz {{ font-size: 10.5px; color: #64748b; font-weight: 400; }}
+.qr-title {{ font-size: 14px; font-weight: 800; color: #0f172a; }}
+.qr-badge-row {{ margin: 2px 0; }}
+.badge {{ display: inline-block; font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px; }}
+.badge.ok {{ background: #dcfce7; color: #166534; }}
+.badge.bad {{ background: #fee2e2; color: #991b1b; }}
+.qr-url {{ font-size: 10.5px; direction: ltr; text-align: left; word-break: break-all; }}
+.qr-url a {{ color: #2563eb; text-decoration: none; }}
+.qr-check {{ margin-top: 4px; font-size: 11px; color: #475569; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }}
+@media print {{
+  body {{ background: #fff; padding: 0; }}
+  .sheet {{ border: none; border-radius: 0; padding: 0; max-width: none; }}
+  .no-print {{ display: none !important; }}
+  .qr-card {{ border-color: #94a3b8; }}
+}}
+</style>
+</head>
+<body>
+<div class="sheet">
+  <div class="top">
+    <div>
+      <h1>{escape(title_hdr)}</h1>
+      <div class="sub">{escape(sub_hdr)}</div>
+      <div class="summary">{escape(summary)}</div>
+    </div>
+    <button type="button" class="print-btn no-print" onclick="window.print()">🖨 {'הדפס בקנה מידה 100% (1:1)' if is_he else 'Print at 100% scale (1:1)'}</button>
+  </div>
+  <div class="ruler-wrap">
+    <div class="ruler-lbl">{'סרגל כיול הדפסה — חייב למדוד בדיוק 10 ס״מ:' if is_he else 'Print calibration ruler — must measure exactly 10 cm:'}</div>
+    <div class="ruler">{ticks}</div>
+  </div>
+  <div class="grid">
+    {''.join(cards_html) if cards_html else '<p>No QR codes configured yet.</p>'}
+  </div>
+</div>
+</body>
+</html>
+"""
+    with open(out_path, "w", encoding="utf-8") as fh:
+        fh.write(html)
+    return out_path
+
+
 def main() -> None:
     """All QR codes in QR_CODES."""
     comp = getattr(C, "COMPANY", "Picabook")
@@ -117,19 +266,47 @@ def main() -> None:
         for k, v in (getattr(C, "VIDEO_LINKS", None) or {}).items()
         if str(k).lstrip("-").isdigit() and str(v).strip()
     }
+    video_titles = {
+        int(k): str(v).strip()
+        for k, v in (getattr(C, "VIDEO_TITLES", None) or {}).items()
+        if str(k).lstrip("-").isdigit()
+    }
     bad_android: list[str] = []
+    sheet_entries: list[dict] = []
     for k, q in enumerate(getattr(C, "QR_CODES", [])):
         vn = q.get("video_n")
-        target_url = (video_links.get(int(vn)) if vn is not None and str(vn).lstrip("-").isdigit() else "") or (q.get("url") or "").strip()
+        vn_int = int(vn) if vn is not None and str(vn).lstrip("-").isdigit() else None
+        target_url = (video_links.get(vn_int) if vn_int is not None else "") or (q.get("url") or "").strip()
         if target_url:
             ensure_src_qr(q["src"], target_url)
         m_date = re.search(r"(\d{4})-(\d{2})-(\d{2})", q["src"])
         d = m_date.groups() if m_date else ("2026", "01", "01")
         when = datetime(int(d[0]), int(d[1]), int(d[2]), 23, 59, q.get("t", 30 + k % 30))  # "t": new second for a re-made file
         url = prepare(q["src"], q["file"], when, tuple(q.get("bg", TEAL)), tuple(q.get("dark", DARK)))  # "dark": darker dots on a dark page
-        print(f"{q['file']}  page {q['page'] + off} ({comp})  ->  {url}")
-        if is_album_item_url(url):
-            bad_android.append(f"  page {q['page'] + off} ({q.get('title_he') or q['file']}): {url}")
+        page_disp = q["page"] + off
+        label = (video_titles.get(vn_int) if vn_int is not None and vn_int in video_titles else "") or str(q.get("title_he") or q.get("title") or "").strip()
+        is_bad = is_album_item_url(url)
+        print(f"{q['file']}  page {page_disp} ({comp})  ->  {url}")
+        sheet_entries.append({
+            "file": q["file"],
+            "page": page_disp,
+            "video_n": vn_int,
+            "title": label,
+            "note": q.get("note", ""),
+            "size_cm": float(q.get("s", 2.5)),
+            "url": url,
+            "is_album_item": is_bad,
+        })
+        if is_bad:
+            bad_android.append(f"  page {page_disp} ({label or q['file']}): {url}")
+    if sheet_entries:
+        sheet_path = write_qr_test_sheet(
+            sheet_entries,
+            out_path="ready/qr-test-sheet.html",
+            lang=getattr(C, "LANG", "he"),
+            album_title=getattr(C, "ALBUM_TITLE", ""),
+        )
+        print(f"Wrote 1:1 QR scan-test sheet (2.5 × 2.5 cm) -> {sheet_path}")
     if bad_android:
         print(
             "\nWARNING: These QR codes use album-item links (photos.google.com/share/.../photo/...), which open the\n"

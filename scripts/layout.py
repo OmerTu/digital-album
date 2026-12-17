@@ -12,6 +12,8 @@ from typing import Any
 GAP = 0.4  # cm between photos
 MAX_TRIM = 0.05  # a frame may trim at most 5% off one side of a photo, to close wide margins
 BIGGER: list[tuple[int, int]] = []  # (a, b): when both are laid out together, photo a must get the bigger frame
+SMALLER: set[int] = set()  # photos preferred to get a smaller frame than peers on the same page
+POS_HINTS: dict[int, str] = {}  # photo # -> "right" | "center" | "left" horizontal preference within page
 
 
 def _combos(aspects: tuple[float, ...]) -> list[tuple[float, float, Any]]:
@@ -76,6 +78,26 @@ def _ab(tree: Any, aspects: list[float]) -> tuple[float, float]:
     return a, a * (b1 / a1 + b2 / a2 - GAP)
 
 
+def _pos_bonus(rects: list[tuple[int, float, float, float, float]], items: list[tuple[int, float]], w: float) -> float:
+    """Small score bonus when photos with POS_HINTS land in their requested horizontal region (left/center/right)."""
+    if not POS_HINTS or w <= 0:
+        return 0.0
+    bonus = 0.0
+    for idx, rx, _ry, rw, _rh in rects:
+        pid = items[idx][0]
+        hint = POS_HINTS.get(pid)
+        if not hint:
+            continue
+        cx = (rx + rw / 2) / w
+        if hint == "right" and cx >= 0.55:
+            bonus += 0.06
+        elif hint == "left" and cx <= 0.45:
+            bonus += 0.06
+        elif hint == "center" and 0.32 <= cx <= 0.68:
+            bonus += 0.05
+    return bonus
+
+
 def best_layout(items: list[tuple[int, float]], W: float, H: float, x0: float = 0, y0: float = 0,
                 keep_order_bonus: float = 0.02) -> dict[str, Any]:
     """Best crop-free layout of photos [(n, aspect)] in a W x H box (cm)."""
@@ -86,6 +108,7 @@ def best_layout(items: list[tuple[int, float]], W: float, H: float, x0: float = 
     elif n == 6:
         orders = [tuple(range(6))] + [p for p in permutations(range(6)) if p[:2] in ((0, 1), (1, 0))][:120]
     best, best_any = None, None
+    has_smaller = bool(SMALLER) and len(items) > 1
     for order in orders:
         asp = tuple(round(items[i][1], 4) for i in order)
         for a, b, tree in _combos(asp):
@@ -99,13 +122,21 @@ def best_layout(items: list[tuple[int, float]], W: float, H: float, x0: float = 
             fill = sum(areas) / (W * H)
             balance = min(areas) / max(areas)
             min_long = min(max(r[3], r[4]) for r in rects)
-            score = fill * (0.55 + 0.45 * balance ** 0.5) * (1 if min_long >= 7 else 0.8) + (keep_order_bonus if order == tuple(range(n)) else 0)
+            score = (
+                fill * (0.55 + 0.45 * balance ** 0.5) * (1 if min_long >= 7 else 0.8)
+                + (keep_order_bonus if order == tuple(range(n)) else 0)
+                + _pos_bonus(rects, items, w)
+            )
             cand = (score, w, h, rects, fill, balance)
             if best_any is None or score > best_any[0]:
                 best_any = cand
             area = {items[r[0]][0]: r[3] * r[4] for r in rects}
             if any(a in area and b in area and area[a] <= area[b] for a, b in BIGGER):
                 continue
+            if has_smaller:
+                avg_area = sum(area.values()) / len(area)
+                if any(s in area and area[s] > avg_area * 1.05 for s in SMALLER):
+                    continue
             if best is None or score > best[0]:
                 best = cand
     score, w, h, rects, fill, balance = best or best_any

@@ -25,7 +25,11 @@ from PIL import Image
 sys.path.insert(0, os.getcwd())
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import album_config as C  # noqa: E402
+import variant_utils as VU  # noqa: E402
 from album_presets import resolve_preset  # noqa: E402
+
+_V_ARGS = VU.parse_variant_args()
+_V_PATHS = VU.apply_variant_to_module(C, _V_ARGS["variant"])
 
 _P = resolve_preset(C)
 PW = float(getattr(C, "PW", None) or 29.0)
@@ -53,7 +57,8 @@ VIDEO_LINKS: dict[int, str] = {
 }
 
 SAFE_CM = 0.8  # keep text & QR codes >= 0.8 cm inside outer trim edges
-MAP_FILE = "ready/upload/003_map.jpg"
+UPLOAD_DIR = _V_PATHS["upload_dir"]
+MAP_FILE = os.path.join(UPLOAD_DIR, "003_map.jpg")
 
 
 def is_hebrew(text: str) -> bool:
@@ -63,7 +68,7 @@ def is_hebrew(text: str) -> bool:
 def upload_files() -> dict[tuple[int, str], str]:
     """Map (photo_number, 'photo' | 'fullpage' | 'spread' | 'herospread') -> relative upload path."""
     out: dict[tuple[int, str], str] = {}
-    for f in sorted(glob.glob("ready/upload/*_n*.jpg")):
+    for f in sorted(glob.glob(os.path.join(UPLOAD_DIR, "*_n*.jpg"))):
         m = re.search(r"_n(\d{3})(?:_(fullpage|spread|herospread))?\.jpg$", f)
         if m:
             out[(int(m.group(1)), m.group(2) or "photo")] = f
@@ -621,6 +626,10 @@ def build_cover_spread(editor_index: int, photos_by_n: dict[int, dict[str, Any]]
     title_main = getattr(C, "COVER_TITLE_HE", "").strip()
     title_sub = getattr(C, "COVER_SUB_HE", "").strip()
     spine_txt = (getattr(C, "SPINE_TEXT_HE", "") or " · ".join(x for x in (title_main, title_sub) if x)).strip()
+    spine_pt = float(getattr(C, "SPINE_SIZE_PT", 14) or 14)
+    spine_color = str(getattr(C, "SPINE_COLOR", "#1F2328") or "#1F2328")
+    cover_bg = str(getattr(C, "COVER_BG_COLOR", "#FFFFFF") or "#FFFFFF")
+    cover_title_color = str(getattr(C, "COVER_TITLE_COLOR", "#FFFFFF") or "#FFFFFF")
 
     if NATIVE_COVER_TEXT and title_main:
         texts.append(
@@ -634,7 +643,7 @@ def build_cover_spread(editor_index: int, photos_by_n: dict[int, dict[str, Any]]
                 size_pt=42,
                 bold=True,
                 align="center",
-                color="#FFFFFF",
+                color=cover_title_color,
                 shadow=True,
             )
         )
@@ -650,13 +659,11 @@ def build_cover_spread(editor_index: int, photos_by_n: dict[int, dict[str, Any]]
                     size_pt=22,
                     bold=True,
                     align="center",
-                    color="#FFFFFF",
+                    color=cover_title_color,
                     shadow=True,
                 )
             )
     if spine_txt:
-        spine_color = str(getattr(C, "SPINE_COLOR", "#1F2328") or "#1F2328")
-        spine_pt = float(getattr(C, "SPINE_SIZE_PT", 14) or 14)
         texts.append(
             make_text(
                 spine_txt,
@@ -682,15 +689,77 @@ def build_cover_spread(editor_index: int, photos_by_n: dict[int, dict[str, Any]]
         "pages": [],
         "w_cm": SW,
         "h_cm": PH,
-        "bg_color": str(getattr(C, "COVER_BG_COLOR", "#FFFFFF") or "#FFFFFF"),
+        "bg_color": cover_bg,
         "frames": frames,
         "texts": texts,
         "qrs": [],
     }
 
 
+def _spread_differs_from_pushed(sp: dict[str, Any], pushed_sp: dict[str, Any], tol_cm: float = 0.15) -> bool:
+    """Return True if a planned spread differs meaningfully from the last pushed snapshot in picabook_pushed.json."""
+    if not isinstance(pushed_sp, dict):
+        return True
+    if str(sp.get("bg_color", "#FFFFFF")).lower() != str(pushed_sp.get("bg_color", "#FFFFFF")).lower():
+        return True
+    p_frames = pushed_sp.get("frames") or []
+    s_frames = sp.get("frames") or []
+    if len(p_frames) != len(s_frames):
+        return True
+    for sf, pf in zip(s_frames, p_frames):
+        if str(sf.get("filename", "")) != str(pf.get("filename", "")):
+            return True
+        for k in ("x", "y", "w", "h"):
+            if abs(float(sf.get(k, 0)) - float(pf.get(k, 0))) > tol_cm:
+                return True
+    p_texts = pushed_sp.get("texts") or []
+    s_texts = sp.get("texts") or []
+    if len(p_texts) != len(s_texts):
+        return True
+    for st, pt in zip(s_texts, p_texts):
+        if str(st.get("text", "")).strip() != str(pt.get("text", "")).strip():
+            return True
+        if str(st.get("color", "")).lower() != str(pt.get("color", "")).lower():
+            return True
+        if abs(float(st.get("size_pt", 0)) - float(pt.get("size_pt", 0))) > 0.5:
+            return True
+        for k in ("x", "y", "w", "h"):
+            if abs(float(st.get(k, 0)) - float(pt.get(k, 0))) > tol_cm:
+                return True
+    p_qrs = pushed_sp.get("qrs") or []
+    s_qrs = sp.get("qrs") or []
+    if len(p_qrs) != len(s_qrs):
+        return True
+    for sq, pq in zip(s_qrs, p_qrs):
+        if str(sq.get("url", "")) != str(pq.get("url", "")):
+            return True
+        for k in ("x", "y", "w", "h"):
+            if abs(float(sq.get(k, 0)) - float(pq.get(k, 0))) > tol_cm:
+                return True
+    return False
+
+
+def compute_changed_spreads(spreads: list[dict[str, Any]], pushed_path: str) -> list[int] | None:
+    """Compare planned spreads against ready/picabook_pushed.json and return changed editor_index list (or None)."""
+    if not pushed_path or not os.path.exists(pushed_path):
+        return None
+    try:
+        doc = json.load(open(pushed_path, encoding="utf8"))
+    except Exception:
+        return None
+    pushed_map = doc.get("spreads") if isinstance(doc, dict) else None
+    if not isinstance(pushed_map, dict):
+        return None
+    changed: list[int] = []
+    for sp in spreads:
+        ed = str(sp["editor_index"])
+        if ed not in pushed_map or _spread_differs_from_pushed(sp, pushed_map[ed]):
+            changed.append(int(sp["editor_index"]))
+    return changed
+
+
 def main() -> None:
-    plan = json.load(open("plan.json"))
+    plan = json.load(open(_V_PATHS["plan"]))
     pages: list[dict[str, Any]] = plan["pages"]
     photos_by_n = {p["n"]: p for p in plan["photos"]}
     files = upload_files()
@@ -717,7 +786,7 @@ def main() -> None:
     # 0. Cover (rightmost in Picabook filmstrip: editor_index = P // 2 + 1)
     spreads.append(build_cover_spread(P // 2 + 1, photos_by_n, files))
 
-    # 1. Page 1 ("עמוד 1", single page canvas 29 x 22 cm, editor_index = P // 2)
+    # 1. Page 1 ("עמוד 1", single page canvas PW x PH cm, editor_index = P // 2)
     f1, t1 = build_single_page_items(pages[0], 0.0, files, sec_title, shown_secs)
     sp1 = {
         "book_step": 1,
@@ -746,7 +815,7 @@ def main() -> None:
         # Optional full-spread texture photo behind everything
         tex_n = getattr(C, "BG_TEXTURES", {}).get(k)
         if tex_n and not WHITE_BG:
-            tex_file = f"ready/upload/texbg_s{k:02d}_{tex_n}.jpg"
+            tex_file = os.path.join(UPLOAD_DIR, f"texbg_s{k:02d}_{tex_n}.jpg")
             if os.path.exists(tex_file):
                 sp_frames.append(make_frame(0, tex_file, 0.0, 0.0, SW, PH, bleed=True, role="texture_bg"))
 
@@ -800,7 +869,7 @@ def main() -> None:
         attach_qrs_and_avoid_title_collisions(sp_obj, qr_items)
         spreads.append(sp_obj)
 
-    # 3. Last Page ("עמוד P", single page canvas 29 x 22 cm, editor_index = 0)
+    # 3. Last Page ("עמוד P", single page canvas PW x PH cm, editor_index = 0)
     fl, tl = build_single_page_items(pages[-1], 0.0, files, sec_title, shown_secs)
     sp_last = {
         "book_step": P // 2 + 1,
@@ -818,10 +887,13 @@ def main() -> None:
     attach_qrs_and_avoid_title_collisions(sp_last, [(q, 0.0, u) for q, u in qrs_by_page.get(P, [])])
     spreads.append(sp_last)
 
-    os.makedirs("ready", exist_ok=True)
-    out_data = {
+    out_path = _V_PATHS["picabook_layout"]
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    changed_indices = compute_changed_spreads(spreads, _V_PATHS["picabook_pushed"])
+    out_data: dict[str, Any] = {
         "company": "Picabook",
-        "format": f"Panoramic_{PW:g}x{PH:g}",
+        "variant": _V_PATHS["variant"],
+        "format": VU.format_tag(PW, PH),
         "cover_type": "Diamond",
         "rtl": True,
         "page_w_cm": PW,
@@ -833,7 +905,8 @@ def main() -> None:
         "default_font": FONT,
         "spreads": spreads,
     }
-    out_path = "ready/picabook_layout.json"
+    if changed_indices is not None:
+        out_data["changed_editor_indices"] = changed_indices
     with open(out_path, "w", encoding="utf8") as fh:
         json.dump(out_data, fh, ensure_ascii=False, indent=2)
 
@@ -841,10 +914,15 @@ def main() -> None:
     n_texts = sum(len(s["texts"]) for s in spreads)
     n_qrs = sum(len(s["qrs"]) for s in spreads)
     print(
-        f"Wrote {out_path}: {len(spreads)} editor spreads ({P} pages, +{max(0, P - 24)} above 24p base), "
+        f"Wrote {out_path} ({out_data['format']}): {len(spreads)} editor spreads ({P} pages, +{max(0, P - 24)} above 24p base), "
         f"{n_frames} photo/map frames, {n_texts} native '{FONT}' text boxes, {n_qrs} QR elements."
     )
-    print("Next: python3 check_book.py")
+    if changed_indices is not None:
+        if changed_indices:
+            print(f"Diff vs {_V_PATHS['picabook_pushed']}: {len(changed_indices)} spread(s) changed -> editor_index {changed_indices}")
+        else:
+            print(f"Diff vs {_V_PATHS['picabook_pushed']}: 0 spreads changed (editor matches plan)")
+    print("Next: python3 check_book.py" + (f" --variant {_V_PATHS['variant']}" if _V_PATHS["variant"] else ""))
 
 
 if __name__ == "__main__":

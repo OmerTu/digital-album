@@ -54,6 +54,14 @@ GP_STARRED: set[int] = set()  # optional manual additions to Google Photos Starr
 PROTECT_GP_STARRED = True  # protect Google Photos Starred (★) items from automatic space cuts
 PRIORITIZE_GP_STARRED: bool | None = None  # optional alias for PROTECT_GP_STARRED
 VIDEO_ANALYSIS_FILE = "video_analysis/video_report.json"  # optional output of analyze_videos.py
+ASPECT_AWARE_SPLIT = True  # optimize ±1 photo boundaries between adjacent pages using layout.py fill scores
+NO_FACING_HEROES = True  # avoid two full-page heroes on facing pages of the same open spread unless both in FORCE_HERO
+PAGE_SWAPS: list[tuple[int, int]] = []  # optional whole-page swaps [(p1, p2), ...] (plan page numbers)
+SELECTION_FILE = ""  # optional path to shared selection.json for multi-format variants
+EXPORT_SELECTION = False  # True = automatically export selection.json after building plan
+PW: float | None = None
+PH: float | None = None
+COMPANY = "Picabook"
 
 
 import os, sys  # noqa: E401
@@ -63,12 +71,17 @@ try:
     from album_config import *  # noqa: F401,F403
 except ImportError:
     sys.exit("album_config.py not found — run from the album folder")
+import variant_utils as VU  # noqa: E402
+_V_ARGS = VU.parse_variant_args()
+_V_PATHS = VU.apply_variant_to_namespace(globals(), _V_ARGS["variant"])
 from album_presets import resolve_preset  # noqa: E402
 _P = resolve_preset(globals())
 EFF_NO_MAP = bool(_P["NO_MAP_PAGE"])
 EFF_NO_OPENING = bool(_P["NO_OPENING_PAGE"])
 EFF_NO_CLOSING = bool(_P["NO_CLOSING_PAGE"])
 EFF_MAX_PER_PAGE = int(_P["MAX_PHOTOS_PER_PAGE"])
+_PW_EFF = float(PW) if PW is not None else (29.0 if str(COMPANY).lower() == "picabook" else 30.0)
+_PH_EFF = float(PH) if PH is not None else 22.0
 SEC = {s[0]: {"id": s[0], "he": s[1], "en": s[2]} for s in SECTIONS}
 FIRST_SEC, LAST_SEC = SECTIONS[0][0], SECTIONS[-1][0]
 
@@ -157,14 +170,87 @@ def tuning(r: dict[str, Any], fix: str) -> dict[str, int]:
     return {"bright": clamp(b, -20, 30), "contrast": clamp(c, 0, 25), "sat": clamp(s, -10, 30)}
 
 
+_SPLIT_SCORE_CACHE: dict[tuple, float] = {}
+
+
+def _chunk_layout_score(chunk: list[dict[str, Any]], box_w: float, box_h: float) -> float:
+    """Estimate how well a page chunk fills the page box using layout.best_layout (cached by rounded aspects)."""
+    if not chunk:
+        return 0.0
+    if len(chunk) == 1:
+        a = chunk[0]["w"] / max(1, chunk[0]["h"])
+        w, h = (box_w, box_w / a) if box_w / box_h < a else (box_h * a, box_h)
+        fill = (w * h) / max(1.0, box_w * box_h)
+        return fill * 0.85
+    aspects = tuple(round(p["w"] / max(1, p["h"]), 2) for p in chunk)
+    key = (aspects, round(box_w, 1), round(box_h, 1))
+    cached = _SPLIT_SCORE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        import layout as _L
+        res = _L.best_layout([(i, a) for i, a in enumerate(aspects)], box_w, box_h, keep_order_bonus=0.01)
+        fill = float(res.get("fill", 0.0))
+        bal = float(res.get("balance", 0.5))
+        # Penalize awkward low-fill pages (e.g. clumped portraits on a landscape page) harder
+        sc = fill * (0.65 + 0.35 * (bal ** 0.5)) - (0.20 * max(0.0, 0.80 - fill))
+    except Exception:
+        sc = 0.8
+    _SPLIT_SCORE_CACHE[key] = sc
+    return sc
+
+
 def page_split(items: list[dict[str, Any]], per_max: int | None = None) -> list[list[dict[str, Any]]]:
-    """Split a section's regular photos into pages of up to EFF_MAX_PER_PAGE (never more than 5 per page), evenly."""
+    """Split a section's regular photos into pages of up to EFF_MAX_PER_PAGE (never more than 5 per page).
+
+    Starts with even counts and optimizes ±1 photo boundaries between adjacent pages
+    using layout.py fill scores so clumped portraits/landscapes don't leave awkward margins.
+    """
     n = len(items)
     if n == 0:
         return []
     per = min(5, per_max or EFF_MAX_PER_PAGE)
     pages = max(1, math.ceil(n / per))
     size = [n // pages + (1 if k < n % pages else 0) for k in range(pages)]
+
+    if pages >= 2 and bool(globals().get("ASPECT_AWARE_SPLIT", True)):
+        box_w = max(8.0, _PW_EFF - 2.0)
+        box_h = max(8.0, _PH_EFF - 3.4)
+        min_per = 2 if n >= 2 * pages else 1
+        # Two greedy sweeps over adjacent page boundaries trying delta in (-1, 0, +1)
+        for _ in range(2):
+            changed = False
+            pos = 0
+            for k in range(pages - 1):
+                sa, sb = size[k], size[k + 1]
+                pair_items = items[pos:pos + sa + sb]
+                best_delta = 0
+                base_sc = (
+                    _chunk_layout_score(pair_items[:sa], box_w, box_h)
+                    + _chunk_layout_score(pair_items[sa:], box_w, box_h)
+                    - 0.012 * abs(sa - sb)
+                )
+                best_sc = base_sc
+                for delta in (-1, 1):
+                    na, nb = sa + delta, sb - delta
+                    if not (min_per <= na <= per and min_per <= nb <= per):
+                        continue
+                    sc = (
+                        _chunk_layout_score(pair_items[:na], box_w, box_h)
+                        + _chunk_layout_score(pair_items[na:], box_w, box_h)
+                        - 0.012 * abs(na - nb)
+                    )
+                    if sc > best_sc + 0.015:
+                        best_sc = sc
+                        best_delta = delta
+                if best_delta != 0:
+                    size[k] += best_delta
+                    size[k + 1] -= best_delta
+                    changed = True
+                pos += size[k]
+            if not changed:
+                break
+
     out, i = [], 0
     for s in size:
         out.append(items[i:i + s])
@@ -252,9 +338,22 @@ def build() -> dict[str, Any]:
     rows, notes = load()
     _expand_missing_notes(rows, notes)
     vid_analysis = _load_video_analysis()
+    sel_path = _V_ARGS["selection_in"] or globals().get("SELECTION_FILE") or ""
+    shared_sel = VU.load_selection(sel_path) if sel_path else None
+    sel_kept = {int(x) for x in (shared_sel or {}).get("kept", []) if str(x).lstrip("-").isdigit()}
+    sel_heroes = {int(x) for x in (shared_sel or {}).get("heroes", []) if str(x).lstrip("-").isdigit()}
+    sel_starred = {int(x) for x in (shared_sel or {}).get("gp_starred", []) if str(x).lstrip("-").isdigit()}
+    sel_crops = {
+        int(k): v
+        for k, v in ((shared_sel or {}).get("approved_crops") or {}).items()
+        if str(k).lstrip("-").isdigit()
+    }
+    if shared_sel:
+        print(f"Loaded shared selection from {sel_path}: {len(sel_kept)} kept, {len(sel_heroes)} heroes")
+
     sug_crops = {int(k): v for k, v in (globals().get("SUGGESTED_CROPS") or {}).items() if str(k).lstrip("-").isdigit()}
-    app_crops = {int(k): v for k, v in (globals().get("APPROVED_CROPS") or {}).items() if str(k).lstrip("-").isdigit()}
-    cfg_starred = {int(x) for x in (globals().get("GP_STARRED") or set()) if str(x).lstrip("-").isdigit()}
+    app_crops = {**sel_crops, **{int(k): v for k, v in (globals().get("APPROVED_CROPS") or {}).items() if str(k).lstrip("-").isdigit()}}
+    cfg_starred = {int(x) for x in (globals().get("GP_STARRED") or set()) if str(x).lstrip("-").isdigit()} | sel_starred
 
     for r in rows:
         r["cts"] = corrected_ts(r)
@@ -266,8 +365,12 @@ def build() -> dict[str, Any]:
             if "config" not in by:
                 by.append("config")
             r["gp_starred_by"] = by
-        r["keep"] = nt["verdict"] == "keep"
-        r["hero"] = bool(nt["hero"]) and r["keep"]
+        if shared_sel:
+            r["keep"] = r["n"] in sel_kept
+            r["hero"] = (r["n"] in sel_heroes) and r["keep"]
+        else:
+            r["keep"] = nt["verdict"] == "keep"
+            r["hero"] = bool(nt["hero"]) and r["keep"]
         r["orig_w"], r["orig_h"] = r["w"], r["h"]
         ac = norm_crop(app_crops.get(r["n"]))
         if ac:
@@ -282,7 +385,9 @@ def build() -> dict[str, Any]:
             r["suggested_crop"] = sc
         r["aspect"] = max(r["w"], r["h"]) / min(r["w"], r["h"])
         r["tune"] = tuning(r, nt["fix"])
-        r["out_reason"] = "" if r["keep"] else nt["reason"]
+        r["out_reason"] = "" if r["keep"] else (
+            (shared_sel.get("out_reasons") or {}).get(str(r["n"])) if shared_sel else ""
+        ) or nt["reason"]
         if r["n"] in vid_analysis:
             r["video_analysis"] = vid_analysis[r["n"]]
     for n, why in INTRO_BRING_BACK.items():
@@ -465,6 +570,30 @@ def build() -> dict[str, Any]:
                 out.insert(-1, {"kind": "text", "photos": [], "sec": LAST_SEC, "note": "Short text page"})
             else:
                 out.append({"kind": "text", "photos": [], "sec": LAST_SEC, "note": "Short text page"})
+        # Prevent two full-page heroes from landing on facing pages (2k-1, 2k) of the same open spread
+        # unless both were explicitly forced via FORCE_HERO.
+        if bool(globals().get("NO_FACING_HEROES", True)):
+            for k in range(1, len(out) // 2):
+                r_idx, l_idx = 2 * k - 1, 2 * k
+                if out[r_idx]["kind"] == "hero" and out[l_idx]["kind"] == "hero":
+                    na, nb = out[r_idx]["photos"][0], out[l_idx]["photos"][0]
+                    if na in FORCE_HERO and nb in FORCE_HERO:
+                        continue
+                    # Prefer shifting the left-page hero one page forward into the next spread (same section)
+                    if (
+                        l_idx + 1 < len(out) - 1
+                        and out[l_idx + 1]["kind"] == "photos"
+                        and out[l_idx + 1]["sec"] == out[l_idx]["sec"]
+                        and not (l_idx + 2 < len(out) and out[l_idx + 2]["kind"] == "hero")
+                    ):
+                        out[l_idx], out[l_idx + 1] = out[l_idx + 1], out[l_idx]
+                    elif (
+                        r_idx - 1 >= 1
+                        and out[r_idx - 1]["kind"] == "photos"
+                        and out[r_idx - 1]["sec"] == out[r_idx]["sec"]
+                        and not (r_idx - 2 >= 1 and out[r_idx - 2]["kind"] == "hero")
+                    ):
+                        out[r_idx - 1], out[r_idx] = out[r_idx], out[r_idx - 1]
         return out
 
     # Heroes: start from the drone/panorama "must" spreads, then add one only where 6 pages pass without one.
@@ -482,13 +611,24 @@ def build() -> dict[str, Any]:
             star_w,
             r["quality"],
             r["people"] == "family group",
-            r["orient"] == "L",
+            r["orient"] == ("P" if _PH_EFF > _PW_EFF else "L"),
             r["mp"],
         )
+
+    def _has_unforced_facing_heroes(pgs: list[dict[str, Any]]) -> bool:
+        for k in range(1, len(pgs) // 2):
+            a, b = pgs[2 * k - 1], pgs[2 * k]
+            if a["kind"] == "hero" and b["kind"] == "hero":
+                na, nb = a["photos"][0], b["photos"][0]
+                if not (na in FORCE_HERO and nb in FORCE_HERO):
+                    return True
+        return False
 
     def pick_heroes() -> list[dict[str, Any]]:
         if NO_AUTO_PROMOTE or EFF_MAX_PER_PAGE <= 2:
             return layout(rows)
+        avoid_facing = bool(globals().get("NO_FACING_HEROES", True))
+        prefer_orient = "P" if _PH_EFF > _PW_EFF else "L"
         for _ in range(60):
             pages = layout(rows)
             last, need = 0, None
@@ -505,16 +645,27 @@ def build() -> dict[str, Any]:
             late = [n for pg in pages[lo + 4:hi + 1] if pg["kind"] == "photos" for n in pg["photos"]]
             win = [n for n in win if n not in NO_HERO] or win
             late = [n for n in late if n not in NO_HERO]
-            pool = [by_n[n] for n in (late or win) if by_n[n]["orient"] == "L" and by_n[n]["quality"] >= 4]
-            # Include strong Google Photos Starred landscape candidates across the full window so they aren't missed
+            pool = [by_n[n] for n in (late or win) if by_n[n]["orient"] == prefer_orient and by_n[n]["quality"] >= 4]
+            # Include strong Google Photos Starred candidates across the full window so they aren't missed
             for n in win:
                 cand = by_n[n]
-                if cand.get("gp_starred") and cand["orient"] == "L" and cand["quality"] >= 4 and cand not in pool:
+                if cand.get("gp_starred") and cand["orient"] == prefer_orient and cand["quality"] >= 4 and cand not in pool:
                     pool.append(cand)
-            pool = pool or [by_n[n] for n in win if by_n[n]["orient"] == "L"] or [by_n[n] for n in win]
+            pool = pool or [by_n[n] for n in win if by_n[n]["orient"] == prefer_orient] or [by_n[n] for n in win]
             if not pool:
                 return pages
-            best = max(pool, key=score)
+            ranked = sorted(pool, key=score, reverse=True)
+            best = None
+            if avoid_facing:
+                for cand in ranked:
+                    cand["hero"] = True
+                    trial = layout(rows)
+                    cand["hero"] = False
+                    if not _has_unforced_facing_heroes(trial):
+                        best = cand
+                        break
+            if best is None:
+                best = ranked[0]
             best["hero"] = True
             best["promoted"] = best["n"] not in agent_hero
         return layout(rows)
@@ -632,6 +783,19 @@ def build() -> dict[str, Any]:
             pages.insert(pos, {"kind": "text", "photos": [], "sec": LAST_SEC, "note": "Short text page"})
         print("restored", restored)
 
+    # Apply explicit whole-page swaps from PAGE_SWAPS (1-based plan page numbers)
+    for pair in (globals().get("PAGE_SWAPS") or []):
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            continue
+        p1, p2 = int(pair[0]), int(pair[1])
+        if not (1 <= p1 <= len(pages) and 1 <= p2 <= len(pages)) or p1 == p2:
+            print(f"WARNING: PAGE_SWAPS ({p1}, {p2}) out of range (1..{len(pages)}) — skipped")
+            continue
+        if pages[p1 - 1]["kind"] in ("spread", "intro") or pages[p2 - 1]["kind"] in ("spread", "intro"):
+            print(f"WARNING: PAGE_SWAPS ({p1}, {p2}) touches a 2-page spread/intro — skipped")
+            continue
+        pages[p1 - 1], pages[p2 - 1] = pages[p2 - 1], pages[p1 - 1]
+
     page_of: dict[int, int] = {}
     for i, pg in enumerate(pages):
         pg["no"] = i + 1
@@ -649,15 +813,30 @@ def build() -> dict[str, Any]:
             r["page"] = 0  # the book cover
         if r["keep"] and r["page"] is None:
             raise SystemExit(f"kept photo {r['n']} has no page")
-    return {"sections": SEC, "pages": pages, "photos": rows, "space_cut": removed}
+    return {
+        "sections": SEC,
+        "pages": pages,
+        "photos": rows,
+        "space_cut": removed,
+        "variant": _V_PATHS["variant"],
+        "page_w_cm": _PW_EFF,
+        "page_h_cm": _PH_EFF,
+    }
 
 
 if __name__ == "__main__":
     plan = build()
-    json.dump(plan, open("plan.json", "w"), ensure_ascii=False, indent=1)
+    plan_path = _V_PATHS["plan"]
+    os.makedirs(os.path.dirname(plan_path) or ".", exist_ok=True)
+    json.dump(plan, open(plan_path, "w"), ensure_ascii=False, indent=1)
+    sel_out = _V_ARGS["export_selection"] or ("selection.json" if globals().get("EXPORT_SELECTION") else "")
+    if sel_out:
+        sel_doc = VU.export_selection(plan, globals(), sel_out)
+        print(f"exported shared selection -> {sel_out} ({len(sel_doc['kept'])} kept, {len(sel_doc['heroes'])} heroes)")
     ph, pg = plan["photos"], plan["pages"]
     keep = [p for p in ph if p["keep"]]
-    print("pages", len(pg), "keep", len(keep), "out", len(ph) - len(keep), "space cut", plan["space_cut"])
+    v_lbl = f" [variant={_V_PATHS['variant']}, {_PW_EFF:g}x{_PH_EFF:g} cm]" if _V_PATHS["variant"] else ""
+    print(f"pages{v_lbl}", len(pg), "keep", len(keep), "out", len(ph) - len(keep), "space cut", plan["space_cut"])
     gp_stars = [p for p in ph if p.get("gp_starred") and not p.get("is_video")]
     if gp_stars:
         stars_kept = [p for p in gp_stars if p["keep"]]

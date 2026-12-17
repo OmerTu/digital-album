@@ -295,9 +295,14 @@ def check_lupa(layout_path: str = "ready/lupa_layout.json") -> int:
 
 
 def main() -> int:
+    import variant_utils as VU
+    v_args = VU.parse_variant_args()
+    v_paths = VU.variant_paths(v_args["variant"])
+    pb_path = v_paths["picabook_layout"]
+
     args = set(sys.argv[1:])
     if "--picabook" in args:
-        return check_picabook()
+        return check_picabook(pb_path)
     if "--lupa" in args:
         return check_lupa()
 
@@ -308,16 +313,16 @@ def main() -> int:
     except Exception:
         pass
 
-    has_pb = os.path.exists("ready/picabook_layout.json")
-    has_lupa = os.path.exists("ready/lupa_layout.json")
+    has_pb = os.path.exists(pb_path)
+    has_lupa = os.path.exists("ready/lupa_layout.json") and not v_paths["variant"]
 
     if company.lower() == "lupa" and has_lupa:
         return check_lupa()
     if has_pb:
-        return check_picabook()
+        return check_picabook(pb_path)
     if has_lupa:
         return check_lupa()
-    print("ERROR: Neither ready/picabook_layout.json nor ready/lupa_layout.json found. Run picabook_layout.py (or lupa_layout.py) first.")
+    print(f"ERROR: Neither {pb_path} nor ready/lupa_layout.json found. Run picabook_layout.py (or lupa_layout.py) first.")
     return 1
 
 

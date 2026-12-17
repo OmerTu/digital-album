@@ -19,6 +19,10 @@ from PIL import Image
 
 sys.path.insert(0, os.getcwd())
 import album_config as C  # noqa: E402
+import variant_utils as VU  # noqa: E402
+
+_V_ARGS = VU.parse_variant_args()
+_V_PATHS = VU.apply_variant_to_module(C, _V_ARGS["variant"])
 
 MAX_SIDE = 3600
 MAX_SPREAD_SIDE = 7200  # preserve full 300-dpi resolution for 2-page panoramas (58 cm = 6850 px at 300 dpi)
@@ -43,10 +47,12 @@ def save_with_time(im: Image.Image, out: str, when: datetime, quality: int = 90)
 
 def main() -> None:
     """Write the upload files and batches."""
-    os.makedirs("ready/upload", exist_ok=True)
+    upload_dir = _V_PATHS["upload_dir"]
+    plan_path = _V_PATHS["plan"]
+    os.makedirs(upload_dir, exist_ok=True)
     is_picabook_white = str(getattr(C, "COMPANY", "Picabook")).lower() == "picabook" and bool(getattr(C, "PAGE_BG_WHITE", True))
 
-    plan = json.load(open("plan.json"))
+    plan = json.load(open(plan_path))
     pages = plan["pages"]
     photos = {p["n"]: p for p in plan["photos"]}
     src_files = {i["n"]: os.path.abspath(i["file"]) for i in json.load(open("ready/photos/index.json"))}
@@ -73,15 +79,16 @@ def main() -> None:
 
     files = []
     has_map_page = any(pg.get("kind") == "map" for pg in pages)
-    if has_map_page and os.path.exists("map/route_map.png") and not os.path.exists("ready/upload/003_map.jpg"):  # the route-map page
-        save_with_time(Image.open("map/route_map.png").convert("RGB"), "ready/upload/003_map.jpg", datetime(2001, 1, 4, 8, 0, 0), quality=92)
-    if has_map_page and os.path.exists("ready/upload/003_map.jpg"):
-        files.append("ready/upload/003_map.jpg")
+    map_out = os.path.join(upload_dir, "003_map.jpg")
+    if has_map_page and os.path.exists("map/route_map.png") and not os.path.exists(map_out):  # the route-map page
+        save_with_time(Image.open("map/route_map.png").convert("RGB"), map_out, datetime(2001, 1, 4, 8, 0, 0), quality=92)
+    if has_map_page and os.path.exists(map_out):
+        files.append(map_out)
 
     order = sorted((p for p in photos.values() if p["keep"] and p["page"]), key=lambda p: (p["page"], p["album_order"]))
     for k, p in enumerate(order):
         n = p["n"]
-        name = f"ready/upload/{p['page']:03d}_{k:03d}_n{n:03d}"
+        name = os.path.join(upload_dir, f"{p['page']:03d}_{k:03d}_n{n:03d}")
         if n in big and R is not None:
             spec = big[n]
             if spec[0] == "page":
@@ -114,9 +121,10 @@ def main() -> None:
         size += s
     if cur:
         batches.append(cur)
-    json.dump(batches, open("ready/upload/batches.json", "w"), indent=1)
+    json.dump(batches, open(os.path.join(upload_dir, "batches.json"), "w"), indent=1)
     total = sum(os.path.getsize(f) for f in files)
-    print(f"{len(files)} files ({sum(1 for f in files if 'fullpage' in f)} full pages, {sum(1 for f in files if 'spread' in f)} spreads), "
+    v_lbl = f" [variant={_V_PATHS['variant']}]" if _V_PATHS["variant"] else ""
+    print(f"{len(files)} files{v_lbl} ({sum(1 for f in files if 'fullpage' in f)} full pages, {sum(1 for f in files if 'spread' in f)} spreads), "
           f"{total / 1e6:.1f} MB, {len(batches)} upload batch(es) ({'Picabook' if is_picabook else 'Lupa'})")
 
 
