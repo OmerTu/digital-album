@@ -167,6 +167,8 @@ def check_picabook(layout_path: str = "ready/picabook_layout.json") -> int:
                 )
             if qb[0] < 0.25 or qb[1] < 0.15 or qb[2] > W - 0.25 or qb[3] > H - 0.15:
                 note.append(f"{tag}: QR {q_id} closer than 0.25 cm to trim; check quiet zone")
+            elif qb[1] < 0.50:
+                note.append(f"{tag}: QR {q_id} at y={qb[1]:.2f} cm sits close to Picabook's top cut line (recommended y >= 0.65 cm)")
             for p in non_bleed_photos:
                 pb = box_cm(p)
                 ox, oy = overlap(qb, pb)

@@ -30,6 +30,11 @@ PH_CM: float | None = None
 # config overrides
 LANG = "he"  # title language: "he" (Hebrew) or "en" (English); the book reads right to left either way
 COMPANY = "Picabook"
+ALBUM_PRESET = None
+NO_PAGE_TITLES = None
+NO_MAP_PAGE = None
+QR_DEFAULT_Y = None
+QR_DEFAULT_SIZE = None
 ALBUM_TAB_TITLE = ALBUM_TITLE = "Album plan"
 ALBUM_LINE = ""
 OUTPUT_HTML = "album-plan.html"
@@ -51,7 +56,14 @@ THEME_NOTE = ""
 EDITOR_OFFSET = None
 LUPA_OFFSET = None  # page numbers shown = editor's numbering (0 for Picabook, +1 for Lupa opening-words page)
 sys.path.insert(0, os.getcwd())
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from album_config import *  # noqa: F401,F403,E402
+from album_presets import resolve_preset  # noqa: E402
+_P = resolve_preset(globals())
+EFF_NO_TITLES = bool(_P["NO_PAGE_TITLES"])
+EFF_PAGE_BG_WHITE = bool(_P["PAGE_BG_WHITE"])
+EFF_QR_DEFAULT_Y = float(_P["QR_DEFAULT_Y"])
+EFF_QR_DEFAULT_SIZE = float(_P["QR_DEFAULT_SIZE"])
 _comp_lower = str(globals().get("COMPANY", "Picabook")).lower()
 PW = float(PW) if PW is not None else (29.0 if _comp_lower == "picabook" else 30.0)
 PH_CM = float(globals().get("PH", PH_CM) or 22.0)
@@ -247,10 +259,15 @@ for p in photos:
             "oh": oh,
         }
         pending_scrops[p["n"]] = _sc_info
+    _local_str = str(p.get("local") or "")
+    _day_iso = _local_str[:10] if len(_local_str) >= 10 else ""
+    _time_hm = _local_str[11:16] if len(_local_str) >= 16 else ""
+    _is_vid = bool(p.get("is_video") or (p.get("video_dur_s", 0) > 0) or ("video clip" in (p.get("reason") or "").lower()))
     data[str(p["n"])] = {
         "n": p["n"], "o": p["album_order"], "k": p["keep"], "sc": bool(p.get("space_cut")),
         "pl": p["place"], "s": p["scene"], "q": p["quality"], "pg": ("cover" if p["page"] == 0 else p["page"] + OFF if p["page"] else p["page"]), "sec": p["sec"],
         "r": p["out_reason"], "t": _t, "tt": tune_txt(_t), "d": local_date(p["n"]),
+        "day": _day_iso, "tm": _time_hm, "cts": int(p.get("real_cts") or p.get("cts") or p.get("ts") or 0), "vid": _is_vid,
         "fx": p["fix"], "note": p.get("note", ""), "fr": frames.get(p["n"], ""),
         "h": p["n"] in big, "ar": round(p["w"] / p["h"], 3), "mt": mates.get(p["n"], []),
         "u": p.get("url", ""), "su": p.get("share_url", ""),
@@ -449,7 +466,7 @@ def pcol(page: str, no) -> str:
 
 def page_html(pg: dict[str, Any] | None, side: str, bg: int | None = None) -> str:
     """One album page (PW x PH_CM cm) drawn to scale. bg = photo whose blur runs across the whole open spread."""
-    white_bg = globals().get("PAGE_BG_WHITE", True)
+    white_bg = EFF_PAGE_BG_WHITE
     if pg is None:
         if side == "r" and OFF == 1 and COVER_ONLY and OPENING_TEXT_HE:  # Lupa's opening-words page faces page 1 (free extra page)
             ops = globals().get("OPENING_PHOTOS") or ([OPENING_PHOTO] if globals().get("OPENING_PHOTO") else [])
@@ -466,7 +483,9 @@ def page_html(pg: dict[str, Any] | None, side: str, bg: int | None = None) -> st
     title = page_titles.get(no, "")
     shift = pg.get("shift", 0.0)
     used = [False]
-    if pg.get("merged") and kind == "intro":
+    if EFF_NO_TITLES:
+        head = ""
+    elif pg.get("merged") and kind == "intro":
         head = f"<div class='ptitle'>{symbol_once(pg['sec'])}{escape(title)}</div>" if shift else ""
     elif pg.get("merged"):
         head = ""
@@ -552,12 +571,15 @@ def page_html(pg: dict[str, Any] | None, side: str, bg: int | None = None) -> st
             q_title = resolve_qr_title(q)
             vn = q.get("video_n")
             vn_attr = f" data-video-n='{vn}'" if vn is not None else ""
-            side_cls = " qr-left" if (float(q["x"]) + float(q["s"]) / 2 > PW * 0.55) else ""
+            qx = float(q.get("x", 1.0))
+            qy = float(q.get("y", EFF_QR_DEFAULT_Y))
+            qs = float(q.get("s", EFF_QR_DEFAULT_SIZE))
+            side_cls = " qr-left" if (qx + qs / 2 > PW * 0.55) else ""
             lbl = f"<span class='qr-label he' dir='auto'>{escape(q_title)}</span>" if q_title else ""
             qr_url = escape(QR_URL_MAP.get(idx) or q.get("url", ""))
             q_note = q.get("note") or q_title
             body += (f"<div class='qr-wrap{side_cls}' data-qr-idx='{idx}'{vn_attr} data-init-title='{escape(q_title)}' data-url='{qr_url}' "
-                     f"style='left:{pct(q['x'], PW)};top:{pct(q['y'], PH_CM)};width:{pct(q['s'], PW)}'>"
+                     f"style='left:{pct(qx, PW)};top:{pct(qy, PH_CM)};width:{pct(qs, PW)}'>"
                      f"<img class='qr' title='QR · {escape(q_note)}' data-url='{qr_url}' src='data:image/jpeg;base64,{img_b64(q['file'], 900, 95)}'>"
                      f"{lbl}</div>")
     if bg and not white_bg and kind not in ("hero", "title", "spread"):
@@ -578,7 +600,7 @@ for k in range(1, n_pages // 2):
 openings.append((PAGES[-1], None))
 def shared_blur(right: Any, left: Any) -> int | None:
     """If one page of the open spread is a full-page photo, its blur runs across the facing page too (when PAGE_BG_WHITE is False)."""
-    if globals().get("PAGE_BG_WHITE", True):
+    if EFF_PAGE_BG_WHITE:
         return None
     if not right or not left:
         return None
@@ -752,7 +774,7 @@ if LANG == "he":
     guide_note = """<div class="note" dir="rtl" style="text-align:right"><b>איך לסמן ולערוך באלבום:</b>
 <ul style="margin:6px 0 0;padding-inline-start:20px;line-height:1.6">
 <li><b>כפתורי פעולה במעבר עכבר:</b> העבירו את העכבר מעל כל תמונה (בדפי האלבום או באינדקס) כדי לחשוף את כפתורי ההחלפה (<b>✕</b>), סימן השאלה (<b>?</b>), הכוכב (<b>★</b>) וההגדלה (<b>🔍</b>).</li>
-<li><b>החלפה / הסרה / סימן שאלה:</b> לחצו על <b>✕</b> להחלפה או הסרה, על <b>?</b> לסימון התלבטות, או על התמונה עצמה להחלפת מקומות (Swap) ולהשוואת לפני/אחרי.</li>
+<li><b>החלפה חכמה / הסרה / סימן שאלה:</b> לחצו על <b>✕</b> כדי לפתוח מיד הצעות החלפה מאותו יום ומקום (מסודרות לפי קרבה בזמן וכוכבים ★) או להסיר ללא החלפה; על <b>?</b> לסימון התלבטות; או על התמונה עצמה להשוואת לפני/אחרי ולהחלפת מקומות (Swap).</li>
 <li><b>סימון תמונות מועמדות בכוכב (★):</b> באינדקס התמונות המלא בתחתית, רחפו על תמונה מחוץ לאלבום ולחצו על <b>★</b> כדי לסמן מועדפות.</li>
 <li><b>הגדלה באיכות מקסימלית (🔍):</b> לחצו על <b>🔍</b> לצפייה במסך מלא באיכות גבוהה ישירות מ-Google Photos (דפדוף עם החצים או Esc).</li>
 <li><b>הצעות חיתוך אופציונליות (✂):</b> על תמונות שחיתוך יכול לשפר משמעותית תופיע תווית <b>✂ הצעת חיתוך</b> (לא מופעלת אוטומטית). לחצו עליה להשוואת לפני/אחרי ובחרו אם לאשר או להשאיר מקורי.</li>
@@ -764,7 +786,7 @@ else:
     guide_note = """<div class="note"><b>How to review and mark the album:</b>
 <ul style="margin:6px 0 0;padding-inline-start:20px;line-height:1.6">
 <li><b>Hover-only controls:</b> Hover over any photo (on spread pages or in the Photo Index) to reveal the Replace (<b>✕</b>), Question (<b>?</b>), Star (<b>★</b>), and Zoom (<b>🔍</b>) buttons.</li>
-<li><b>Replace / remove / question / swap:</b> Click <b>✕</b> to replace or remove, <b>?</b> to flag a question, or click the photo to open Before/After comparison and swap places on the page.</li>
+<li><b>Smart replace / remove / question / swap:</b> Click <b>✕</b> to immediately browse suggested replacements from the same day &amp; place (closest in time and ★ starred first) or remove without replacement; click <b>?</b> to flag a question; or click the photo for Before/After comparison and page Swap.</li>
 <li><b>Star candidate photos (★):</b> In the Photo Index at the bottom, hover any photo outside the album and click <b>★</b> to bookmark favorites.</li>
 <li><b>Enlarge high-res (🔍):</b> Click <b>🔍</b> to open the fullscreen high-resolution viewer from Google Photos (navigate with arrow keys or Esc).</li>
 <li><b>Optional suggested crops (✂):</b> Photos where a tighter crop would significantly improve framing show a <b>✂ Suggested crop</b> chip (never auto-applied). Click it to compare Before vs After and approve or keep original.</li>
@@ -772,6 +794,18 @@ else:
 </ul>
 Photos are shown in their enhanced (<b>After tuning</b>) view by default (toggle <b>Show: After tuning</b> to compare with Before). All marks &amp; titles are saved in your browser — click <b>Copy my marks</b> at the bottom and paste the list in chat.
 </div>"""
+
+has_map_page = any(pg["kind"] == "map" for pg in PAGES)
+map_page_no = next((pg["no"] + OFF for pg in PAGES if pg["kind"] == "map"), None)
+map_section_html = (
+    f"<h2>Route map · page {map_page_no}</h2>\n"
+    f"<div class='card'>\n"
+    f"<img class='mapfull' src='data:image/jpeg;base64,{map_img}' alt='Route map of the trip'>\n"
+    f"<p class='muted'>Built from your photos' own locations, 3 photos per place. The route follows real roads between stops: about {km:,.0f} km ({km / 1.609:,.0f} miles) stop to stop"
+    + (f"; the map shows the real total from the RV bill, about {km_actual:,.0f} km ({km_actual / 1.609344:,.0f} miles), because the line misses driving inside the parks" if km_actual else "")
+    + f". {globals().get('MAP_NOTE', '')} Print file: <code>map/route_map.png</code> ({PW:g}×{PH_CM:g} cm at 300 dpi), ready to drop in as a full-page photo.</p>\n"
+    f"</div>"
+) if (has_map_page and map_img) else ""
 
 html = f"""<!doctype html>
 <html lang="{LANG}">
@@ -800,7 +834,7 @@ html = f"""<!doctype html>
   <div class="card kpi keep"><b>{len(keep)}</b><span>Kept in the album</span></div>
   <div class="card kpi out"><b>{len(out) - len(space)}</b><span>Left out for quality / duplicates</span></div>
   <div class="card kpi cut"><b>{len(space)}</b><span>Good but cut to fit the page limit — easy to add back</span></div>
-  <div class="card kpi"><b>{n_pages}</b><span>Pages · {n_hero} full-page + {n_spread} double-page spreads + route map</span></div>
+  <div class="card kpi"><b>{n_pages}</b><span>Pages · {n_hero} full-page + {n_spread} double-page spreads{' + route map' if has_map_page else ''}</span></div>
 </div>
 
 {facts_html}
@@ -821,18 +855,14 @@ html = f"""<!doctype html>
 <li><b>Place names in {LANG_NAME}</b>, plain text with no icons or symbols.</li>
 <li><b>Margins:</b> to close wide empty margins, a frame may trim at most 5% off one side of a photo. No important detail is lost at that size. Average page fill: {sum(fills) / len(fills) * 100:.0f}%.</li>
 <li><b>Order:</b> camera time{globals().get('ORDER_NOTE', ', with wrong camera clocks fixed')}. Photos from the same place (drone shots too) are grouped.</li>
-<li><b>Big photo every 5–7 pages</b> ({n_hero} full pages, {n_spread} spreads, map on page 4).</li>
+<li><b>Big photo every 5–7 pages</b> ({n_hero} full pages, {n_spread} spreads{f', map on page {map_page_no}' if map_page_no else ''}).</li>
 <li><b>Tuning:</b> per-photo brightness / contrast / saturation (shown <b>After tuning</b> by default; click <b>Show: After tuning</b> to compare with Before).</li>
 </ul>
 <table>{reason_rows}</table>
 </div>
 </div>
 
-<h2>Route map · page {next((pg["no"] + OFF for pg in PAGES if pg["kind"] == "map"), "–")}</h2>
-<div class="card">
-<img class="mapfull" src="data:image/jpeg;base64,{map_img}" alt="Route map of the trip">
-<p class="muted">Built from your photos' own locations, 3 photos per place. The route follows real roads between stops: about {km:,.0f} km ({km / 1.609:,.0f} miles) stop to stop{f"; the map shows the real total from the RV bill, about {km_actual:,.0f} km ({km_actual / 1.609344:,.0f} miles), because the line misses driving inside the parks" if km_actual else ""}. {globals().get('MAP_NOTE', '')} Print file: <code>map/route_map.png</code> ({PW:g}×{PH_CM:g} cm at 300 dpi), ready to drop in as a full-page photo.</p>
-</div>
+{map_section_html}
 
 <h2>{escape(str(globals().get('COMPANY', 'Picabook')))} theme recommendations</h2>
 <div class="note">{globals().get('THEME_NOTE', 'Check in the album editor that the theme works with your chosen book and size before you start.')}</div>

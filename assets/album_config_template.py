@@ -6,15 +6,18 @@ For Lupa, editor page number = plan page "no" + 1 (Lupa counts its opening-words
 Every value below is an example: replace or empty it.
 """
 
-# ---- language, company & book geometry ------------------------------------------------------------------
+# ---- language, company, album preset & book geometry -----------------------------------------------------
 LANG = "he"  # page titles, map labels, facts: "he" (Hebrew) or "en" (English). The book reads right to left.
 COMPANY = "Picabook"  # "Picabook" (default: picabook.co.il Web 4.0) | "Lupa" (lupa.co.il) | other maker name
+ALBUM_PRESET = "resort"  # "road_trip" (map + titles + opening/closing) | "resort" (clean, no map/titles) | "minimalist" (1-2/page, airy)
 PW = 29.0  # single page width in cm (Picabook Panoramic: 29.0; Lupa Panoramic Large: 30.0)
 PH = 22.0  # single page height in cm (22.0 for both Picabook Panoramic and Lupa Panoramic Large)
-BOOK_PAGES = None  # fixed page count; None = the natural length rounded up to BOOK_PAGE_STEP
+TARGET_PAGES = None  # desired page count upfront (e.g. 48 or 56); None = natural length rounded to BOOK_PAGE_STEP
+BOOK_PAGES = None  # hard fixed page count; None = follow TARGET_PAGES or natural length
 BOOK_MIN_PAGES = 24  # product minimum (24 for Picabook & Lupa)
 BOOK_MAX_PAGES = 100  # product maximum (100 for Picabook Diamond "הדפסת יהלום" & Lupa Dutch lay-flat; 144 Classic)
 BOOK_PAGE_STEP = 4  # pages added per step in the editor (+4 pages = +2 spreads in Picabook Web 4.0 & Lupa)
+MAX_PHOTOS_PER_PAGE = None  # None = inherit from ALBUM_PRESET (5 for road_trip/resort, 2 for minimalist; strictly <= 5)
 EDITOR_OFFSET = 0  # 0 for Picabook ("עמוד 1" == plan page 1); set None or 1 for Lupa when using opening-words page
 
 # ---- Picabook native typography & editor options ---------------------------------------------------------
@@ -56,12 +59,19 @@ OPENING_BG = None  # faded photo behind the opening-words page (file in ready/up
 OPENING_BLANK = False
 CLOSING_TITLE_HE = ""  # last page header (e.g. "מילות סיום..." / "Closing words")
 CLOSING_TEXT_HE = ""  # optional body paragraph on the closing page (native editable text in Picabook)
-NO_CLOSING_PAGE = False  # True = skip closing page when videos/closing words are embedded across the album
+FIRST_PAGE_HERO = None  # optional photo # shown full-page on page 1 (great for resort/minimalist albums)
+NO_MAP_PAGE = None  # None = inherit from ALBUM_PRESET (True for resort/minimalist, False for road_trip)
+NO_OPENING_PAGE = None  # None = inherit from ALBUM_PRESET
+NO_CLOSING_PAGE = None  # None = inherit from ALBUM_PRESET
+NO_AUTO_PROMOTE = False  # True = only use explicit FORCE_HERO / SPREAD_FORCE full pages
 
 # ---- cover (make_cover_photo.py + native cover text or make_cover_title.py) ------------------------------
 COVER_TITLE_HE = "Our trip"  # first line of the cover title (any language)
 COVER_SUB_HE = "2026"  # second line, half size
 SPINE_TEXT_HE = ""  # spine text (defaults to "COVER_TITLE_HE · COVER_SUB_HE" when empty)
+SPINE_COLOR = "#1F2328"  # native spine text hex colour in Picabook
+SPINE_SIZE_PT = 14  # native spine font size in Picabook
+COVER_BG_COLOR = "#FFFFFF"  # cover spread background hex colour in Picabook
 COVER_SRC = ""  # full-size cover photo (or the user's RAW export)
 COVER_RATIO = 29.0 / 22.0  # front cover shape (Picabook Panoramic: 29/22; Lupa Panoramic Large: 3900/2860)
 COVER_LEFT = None  # px cut on the left (None = evenly from both sides); move so the sky lands under the title
@@ -114,7 +124,13 @@ APPROVED_CROPS: dict[int, tuple | dict] = {
     # 42: (0.12, 0.08, 0.88, 0.92),
 }
 
-# ---- page headers & layout ---------------------------------------------------------------------------------
+# ---- page headers, margins & layout ------------------------------------------------------------------------
+NO_PAGE_TITLES = None  # None = inherit from ALBUM_PRESET (True for resort/minimalist, False for road_trip)
+ALIGN_SPREAD_MARGINS = True  # True = synchronize top margin across facing pages & center clean pages symmetrically
+CLEAN_MARGIN_Y = None  # symmetric top & bottom margin (cm) on pages with no header and no QR (None = preset: 1.2 / 1.6)
+HEADER_MARGIN_TOP = None  # top margin (cm) when a page header is shown (None = preset: 2.4)
+NO_MERGE_PAGES: set[int] = set()  # right-hand page numbers of spreads that should stay separate instead of merged
+MIRROR_PAGES: set[int] = set()  # single page numbers whose horizontal layout is mirrored left <-> right
 HIDDEN_TITLES: dict[int, list[str]] = {}  # plan page no -> sections whose header is removed
 EXTRA_TITLES: dict[int, str] = {}  # plan page no -> extra header text
 TITLE_BOTTOM: set[int] = set()  # headers at the page bottom
@@ -146,7 +162,8 @@ STATE_LABEL_AT: dict[str, tuple[float, float]] = {}  # US trips: move a state's 
 # page = plan page no; x/y = top-left and s = size, in cm on that page (29x22 for Picabook, 30x22 for Lupa);
 # bg = page colour under the code; t = a unique EXIF second; title_he = label rendered next to the QR;
 # url = direct link opened on click and encoded in Picabook's native QR element.
-# Top-margin placement (x=1.0, y=0.22, s=1.92) keeps clearance above photos starting at y >= 2.4 cm.
+# Recommended Picabook top-margin placement: x=1.0, y=0.65, s=2.5 (safely inside cut line & easy to scan).
+# layout_pages.py automatically lowers photos on both facing pages of any spread carrying a top QR so margins align!
 # VIDEO_TITLES maps video # -> short title printed next to its QR code (overrides/fills QR_CODES title_he,
 # and lets you pre-name videos from the album planner before placing their QR codes).
 VIDEO_TITLES: dict[int, str] = {
@@ -161,10 +178,12 @@ VIDEO_LINKS: dict[int, str] = {
 }
 QR_CODES: list[dict] = [
     # {"file": "ready/upload/qr_2026-05-02_rome.jpg", "src": "qr-codes/2026-05-02_rome.jpg", "bg": (255, 255, 255),
-    #  "t": 41, "page": 12, "x": 1.0, "y": 0.22, "s": 1.92, "title_he": "סרטוני רומא", "video_n": 14,
+    #  "t": 41, "page": 12, "x": 1.0, "y": 0.65, "s": 2.5, "title_he": "סרטוני רומא", "video_n": 14,
     #  "url": "https://photos.app.goo.gl/...", "note": "Rome videos - top margin"},
 ]
 QR_DEFAULT_BG = (255, 255, 255)
+QR_DEFAULT_Y = 0.65
+QR_DEFAULT_SIZE = 2.5
 
 # ---- trip plan link & QR banner (optional) -------------------------------------------------------------------
 TRIP_PLAN_URL = ""  # URL to full trip itinerary/drive document (opens direct on click)

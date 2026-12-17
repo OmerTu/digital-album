@@ -26,10 +26,10 @@ python3 scripts/make_qr.py
 - Output goes to `ready/upload/qr_<date>_<slug>.jpg` and `qr-codes/`.
 
 ## 3. Position and Layering Rules
-- **Size:** 1.92 cm to 2.34 cm printed.
-- **Top Margin Placement:**
-  - Standard photo layouts start at `y >= 2.4 cm`, leaving a generous top white margin (`y = 0.0` to `2.2 cm`).
-  - Placing QR codes at `x = 1.0, y = 0.22, s = 1.92` (or right margin `x = 9.2`) sits them cleanly in the header area without touching or obstructing any photo frames.
+- **Size:** **2.5 × 2.5 cm** recommended in Picabook (`QR_DEFAULT_SIZE = 2.5`, easy to scan at normal reading distance; strict minimum 1.9 cm).
+- **Top Margin Placement (`y = 0.65 cm` safe from cut line):**
+  - Recommended Picabook top-margin placement: **`x = 1.0, y = 0.65, s = 2.5`** (sits safely inside Picabook's ~0.5 cm outer trim/cut line without crowding the top edge).
+  - `layout_pages.py` (`ALIGN_SPREAD_MARGINS = True`) automatically reads `QR_CODES`, shifts photo frames on **both facing pages** of any spread carrying a top QR down to `y >= y_qr + s + 0.28` (`3.43 cm` for a `2.5 cm` QR at `y = 0.65`), and uses symmetric vertical margins (`1.2 cm` top & bottom) on clean spreads with no header and no QR.
 - **Layering (critical print rule):**
   - The QR is always the **top layer** of its page, above photos and frame lines.
   - **Never straddle a photo's edge**: it must sit either completely on the page background (with ≥ 0.3 cm margin) or completely inside a photo (with ≥ 0.3 cm margin from the frame).
@@ -60,8 +60,8 @@ Each entry in `QR_CODES`:
     "bg": (255, 255, 255),
     "t": 10,                 # unique EXIF second for upload identification
     "page": 4,               # plan page number
-    "x": 1.0, "y": 0.22,     # cm from top-left of page
-    "s": 1.92,               # size in cm
+    "x": 1.0, "y": 0.65,     # cm from top-left of page (safely inside cut line)
+    "s": 2.5,                # size in cm (recommended 2.5 cm for easy scanning)
     "title_he": "נשנוש ענבים בשדה",  # label shown next to QR (optional if set in VIDEO_TITLES)
     "video_n": 14,           # optional: video number in items.json
     "url": "https://photos.app.goo.gl/...",  # standalone link (optional if set in VIDEO_LINKS)

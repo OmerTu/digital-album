@@ -18,11 +18,15 @@ Ask for (or create) one folder per album. Copy `scripts/*` and `assets/plan.css`
 `assets/album_config_template.py` as `album_config.py` (defaults to `COMPANY = "Picabook"`, `PW = 29.0`, `PH = 22.0`,
 `BOOK_PAGE_STEP = 4`, `EDITOR_OFFSET = 0`; set `COMPANY = "Lupa"`, `PW = 30.0`, `EDITOR_OFFSET = 1` for Lupa).
 Run the checks in `references/cowork-setup.md`.
-Ask once: the book's text language (Hebrew or English titles; the book reads right to left either way).
+Ask once:
+1. The book's text language (Hebrew or English titles; the book reads right to left either way).
+2. The **Album Style Preset (`ALBUM_PRESET`)**: `road_trip` (route map + section headers + opening/closing pages), `resort` (clean white, no route map, no page titles, no filler pages), or `minimalist` (1–2 photos/page, generous airy margins, no titles).
+3. Optional **target page range (`TARGET_PAGES`)** upfront (e.g., 48–60 pages) so Round 1 already curates to the desired length.
 
 ## Stage 1 · Learn the trip from the album link
 1. `python3 fetch_album.py "<link>" [dest_dir]`: numbered photos (camera-time order), 600 px previews, contact sheets of
    20, sizes, cameras, quality stats, and saves `raw_items.json`. Report: photo count, dates, number of cameras, videos.
+   - **Incremental sync (`--sync`):** Re-running `fetch_album.py` in an existing album folder automatically preserves every existing photo's `#n` by Google Photos item ID (never renumbering), refreshes CDN URLs, and appends only newly added photos as `max_n+1..` with dedicated `sheets/sheet_new_*.jpg` contact sheets. (Pass `--fresh` only to rebuild numbering from scratch.)
 2. Review every photo with parallel subagents, all launched in one message, ~140 photos each, with
    `references/review_prompt.md` (they write `notes/part<N>.json`). Merge their places → SECTIONS in
    album_config.py (page title per place in the book's language; no 45-char cap in Picabook, ≤45 chars in Lupa).
@@ -48,10 +52,10 @@ Show a price table with sources and the total for the likely page count.
 Write PRODUCT_HTML and THEMES in the config. The user decides.
 
 ## Stage 4 · Build the HTML plan
-1. Fill album_config.py: `COMPANY`, `PW`, `PH`, `SECTIONS`, `COVER`, `DEPARTURE`, intro, texts, `EXTRA_TUNE`, `STOPS`/`ROUTE` (supports `US_STATES = False` for non-US trips), `PAGE_BG_WHITE = True` (clean modern white background), and optional `CAPTIONS`/`TRIP_PLAN_URL`/`PAGE_CHUNKS`.
+1. Fill album_config.py: `COMPANY`, `ALBUM_PRESET`, `TARGET_PAGES`, `PW`, `PH`, `SECTIONS`, `COVER`, `DEPARTURE`, intro, texts, `EXTRA_TUNE`, `STOPS`/`ROUTE` (supports `US_STATES = False` for non-US trips), `PAGE_BG_WHITE = True` (clean modern white background), `ALIGN_SPREAD_MARGINS = True` (synchronizes top margins across facing pages of spreads carrying QR codes/headers and uses symmetric top/bottom margins on clean pages), and optional `CAPTIONS`/`TRIP_PLAN_URL`/`PAGE_CHUNKS`.
    - **Optional suggested crops (`SUGGESTED_CROPS`):** Inspect photos flagged `crop tighter` (or any photo where cropping would genuinely make it **much better**, e.g. removing distracting edges or bringing a distant subject closer) by opening `thumbs/NNN.jpg` and writing normalized `SUGGESTED_CROPS[n] = {"box": (x0, y0, x1, y1), "reason": "..."}`. **Never** auto-apply crops or put unapproved crops in `APPROVED_CROPS` — suggested crops stay strictly optional behind a clickable **"✂ Suggested crop"** chip in the HTML plan (unlike automatic brightness/contrast tuning).
-2. `python3 build_plan.py && python3 layout_pages.py`, then `python3 prepare_originals.py` (full-size originals,
-   print tuning, straightening, and ONLY user-approved `APPROVED_CROPS`), `python3 make_map.py`, `python3 make_html.py`.
+2. `python3 build_plan.py && python3 layout_pages.py`, then `python3 prepare_originals.py` (full-size originals with native iPhone HEIC/HEIF auto-conversion,
+   print tuning, straightening, and ONLY user-approved `APPROVED_CROPS`), `python3 make_map.py` (skip when `NO_MAP_PAGE` is active), `python3 make_html.py`.
 3. Check: every kept photo framed once, maximum 5 photos per page strictly respected, every left-out photo has a reason, page count right, a big photo every
    5–7 pages, no crop beyond 5%.
 4. Serve the folder on localhost (`python3 -m http.server <port> --bind 127.0.0.1`) and open the plan in the
@@ -59,7 +63,7 @@ Write PRODUCT_HTML and THEMES in the config. The user decides.
 
 ## Stage 5 · Changes (as many rounds as the user wants)
 Interactive marks from the plan ("Copy my marks") or plain chat requests:
-- **Interactive tools**: Photos display in their tuned (**After tuning**) view by default (toggleable with Before). Photo action buttons (`✕`, `?`, `★`, `🔍`) appear only on hover over each photo (same for video thumbnail buttons). Photos with a proposed crop display a clickable **`✂ Suggested crop`** chip opening a Before/After crop comparison modal to approve or keep original (strictly opt-in, independent of tuning). Fullscreen high-res lightbox (`🔍`, keyboard arrow navigation, Esc), Star (`★`) to bookmark candidates from the Photo Index, Question Mark (`?`) to flag photos or videos with questions, Video Gallery with direct Google Photos links, star/question marking, and inline **per-video QR title** inputs (also editable in the video modal and enlarged QR modal, updating the label next to the QR code live), Replace (`✕`), Swap, and Add back. Candidate photos outside the album keep 100% opacity for comfortable review.
+- **Interactive tools**: Photos display in their tuned (**After tuning**) view by default (toggleable with Before). Photo action buttons (`✕`, `?`, `★`, `🔍`) appear only on hover over each photo (same for video thumbnail buttons). Clicking **`✕` (Replace)** opens a **smart same-day / same-place replacement picker** (tabs for Same day & place, Same day, Same place, and All candidates — ranked by ★ starred and time proximity with `±min` chips, inline hover zoom `🔍`, and 1-click "Remove without replacement"). Photos with a proposed crop display a clickable **`✂ Suggested crop`** chip opening a Before/After crop comparison modal to approve or keep original (strictly opt-in, independent of tuning). Fullscreen high-res lightbox (`🔍`, keyboard arrow navigation, Esc), Star (`★`) to bookmark candidates from the Photo Index, Question Mark (`?`) to flag photos or videos with questions, Video Gallery with direct Google Photos links, star/question marking, and inline **per-video QR title** inputs (also editable in the video modal and enlarged QR modal, updating the label next to the QR code live), Swap, and Add back. Candidate photos outside the album keep 100% opacity for comfortable review.
 - Apply marks in the config (`REPLACE`, `FORCE_OUT`, `FORCE_KEEP`, `PAGE_CHUNKS`, `CAPTIONS`, `VIDEO_TITLES`, `QR_CODES`, `APPROVED_CROPS` for user-approved crops only, etc.), rebuild, check each change really happened, show it. Details: `references/plan-page.md`. Typical requests:
 replace, swap, add back, full page, background photo, straighten (test 3 angles on a grid, pick by eye),
 enhance (show before/after), new photos from a new link (fetch into a sub-folder, number them after the last
@@ -80,7 +84,7 @@ Use Antigravity's built-in Browser Subagent (`/browser`) or Chrome DevTools / Pl
    - The default `photos.google.com/share/<album>/photo/<item>?key=...` URL from `fetch_album.py` only opens the specific video on Web and iOS — on **Android**, it opens the main album instead!
    - Therefore, once the user finishes choosing which videos go in the book, open each selected video in Google Photos (signed-in browser via `/browser` or Chrome DevTools MCP) and click **Share** (`שתף`) → **Create link** (`צור קישור`) → **Create link** (`צור קישור`) → **Copy** (`העתק`) to get a standalone `https://photos.app.goo.gl/...` link for that individual video.
    - Store each standalone link in `VIDEO_LINKS` (and/or `QR_CODES[...]["url"]`) in `album_config.py`, then re-run `make_qr.py` (auto-rebuilds source & upload QR images when URLs change), `picabook_layout.py`, `make_html.py`, and `check_book.py` (which blocks any remaining album-item `/share/.../photo/...` QR link).
-2. Offer a QR code per place that has a video or itinerary doc (`make_qr.py` with dual-detector verification). Name each QR file from the linked item's own date and place, and place it in the top margin (`x=1.0, y=0.22, s=1.92`) or on background with the layering rules: `references/qr-rules.md`.
+2. Offer a QR code per place that has a video or itinerary doc (`make_qr.py` with dual-detector verification). Name each QR file from the linked item's own date and place, and place it in the top margin (`x=1.0, y=0.65, s=2.5` cm in Picabook — safely inside the cut line; `layout_pages.py` automatically aligns top margins across both facing pages of any spread carrying a top QR) or on background with the layering rules: `references/qr-rules.md`.
 3. In Picabook (`PICABOOK_NATIVE_QR = True`), `picabook_layout.py` emits native vector QR codes (`הוסף קוד קישור`) plus a native `Heebo Unicode` caption (from `VIDEO_TITLES` or `title_he`) placed next to the QR code (falling back below if side margin is tight) and automatically shifts page headers to avoid collisions. A QR is always the top layer, never crosses a photo's edge, and opens direct links (with inline title editing) in the plan modal.
 
 ## Stage 8 · Final check, then the user orders

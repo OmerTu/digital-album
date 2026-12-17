@@ -23,8 +23,11 @@ from typing import Any
 from PIL import Image
 
 sys.path.insert(0, os.getcwd())
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import album_config as C  # noqa: E402
+from album_presets import resolve_preset  # noqa: E402
 
+_P = resolve_preset(C)
 PW = float(getattr(C, "PW", None) or 29.0)
 PH = float(getattr(C, "PH", None) or 22.0)
 SW = round(2 * PW, 2)
@@ -34,7 +37,10 @@ BODY_PT = int(getattr(C, "PICABOOK_BODY_PT", 14))
 CAPTION_PT = int(getattr(C, "PICABOOK_CAPTION_PT", 11))
 NATIVE_QR = bool(getattr(C, "PICABOOK_NATIVE_QR", True))
 NATIVE_COVER_TEXT = bool(getattr(C, "PICABOOK_NATIVE_COVER_TEXT", True))
-WHITE_BG = bool(getattr(C, "PAGE_BG_WHITE", True))
+WHITE_BG = bool(_P["PAGE_BG_WHITE"])
+NO_PAGE_TITLES = bool(_P["NO_PAGE_TITLES"])
+QR_DEFAULT_Y = float(_P["QR_DEFAULT_Y"])
+QR_DEFAULT_SIZE = float(_P["QR_DEFAULT_SIZE"])
 VIDEO_TITLES: dict[int, str] = {
     int(k): str(v).strip()
     for k, v in (getattr(C, "VIDEO_TITLES", None) or {}).items()
@@ -290,19 +296,20 @@ def build_single_page_items(
                         )
                     )
 
-    # 2. Native Page Header (never repeated across the book)
+    # 2. Native Page Header (never repeated across the book; suppressed when NO_PAGE_TITLES is True)
     header_parts: list[str] = []
-    if kind == "closing":
-        ct = getattr(C, "CLOSING_TITLE_HE", "")
-        if ct and ct not in shown_secs:
-            shown_secs.add(ct)
-            header_parts.append(ct)
-    elif kind in ("photos", "text", "feature") or (kind == "hero" and no in getattr(C, "HERO_TITLE_PAGES", set())):
-        hidden = set(getattr(C, "HIDDEN_TITLES", {}).get(no, []))
-        for s in (pg.get("secs") or ([pg["sec"]] if pg.get("sec") else [])):
-            if s not in hidden and s not in shown_secs and s in sec_title:
-                shown_secs.add(s)
-                header_parts.append(sec_title[s])
+    if not NO_PAGE_TITLES:
+        if kind == "closing":
+            ct = getattr(C, "CLOSING_TITLE_HE", "")
+            if ct and ct not in shown_secs:
+                shown_secs.add(ct)
+                header_parts.append(ct)
+        elif kind in ("photos", "text", "feature") or (kind == "hero" and no in getattr(C, "HERO_TITLE_PAGES", set())):
+            hidden = set(getattr(C, "HIDDEN_TITLES", {}).get(no, []))
+            for s in (pg.get("secs") or ([pg["sec"]] if pg.get("sec") else [])):
+                if s not in hidden and s not in shown_secs and s in sec_title:
+                    shown_secs.add(s)
+                    header_parts.append(sec_title[s])
     extra = getattr(C, "EXTRA_TITLES", {}).get(no)
     if extra:
         header_parts.append(extra)
@@ -408,43 +415,44 @@ def build_merged_spread_items(
         )
 
     # Section headers on merged spreads (placed on their respective area, kept clear of the x=PW fold)
-    for t in right.get("titles", []):
-        on_left = t["right"] <= PW + 6.0
-        pg_no = left["no"] if on_left else right["no"]
-        hidden = set(getattr(C, "HIDDEN_TITLES", {}).get(pg_no, []))
-        secs = [s for s in t.get("secs", [t["sec"]]) if s not in hidden and s not in shown_secs and s in sec_title]
-        if not secs:
-            continue
-        for s in secs:
-            shown_secs.add(s)
-        full_title = " · ".join(sec_title[s] for s in secs)
-        scale = float(getattr(C, "TITLE_SCALE", {}).get(pg_no, 1.0))
-        pt = round(TITLE_PT * scale, 1)
-        bottom = pg_no in getattr(C, "TITLE_BOTTOM", set())
-        ty = round(PH - 1.75, 2) if bottom else 0.72
-        right_edge = min(t["right"], PW - 0.8) if on_left else max(t["right"], PW + 5.0)
-        if pg_no in getattr(C, "TITLE_RIGHT_ALIGN", set()):
-            right_edge = (PW - 1.0) if on_left else (SW - 1.0)
-        max_w = (right_edge - SAFE_CM) if on_left else (right_edge - (PW + 0.8))
-        tw = estimate_title_width_cm(full_title, pt, max(5.0, max_w))
-        tx = round(right_edge - tw, 2)
-        if not on_left and tx < PW + 0.6:
-            tx = round(PW + 0.6, 2)
-        color, shadow = sample_ink(frames, (tx, ty, tx + tw, ty + 1.15))
-        texts.append(
-            make_text(
-                full_title,
-                tx,
-                ty,
-                tw,
-                1.15,
-                role="page_title",
-                size_pt=pt,
-                bold=True,
-                color=color,
-                shadow=shadow,
+    if not NO_PAGE_TITLES:
+        for t in right.get("titles", []):
+            on_left = t["right"] <= PW + 6.0
+            pg_no = left["no"] if on_left else right["no"]
+            hidden = set(getattr(C, "HIDDEN_TITLES", {}).get(pg_no, []))
+            secs = [s for s in t.get("secs", [t["sec"]]) if s not in hidden and s not in shown_secs and s in sec_title]
+            if not secs:
+                continue
+            for s in secs:
+                shown_secs.add(s)
+            full_title = " · ".join(sec_title[s] for s in secs)
+            scale = float(getattr(C, "TITLE_SCALE", {}).get(pg_no, 1.0))
+            pt = round(TITLE_PT * scale, 1)
+            bottom = pg_no in getattr(C, "TITLE_BOTTOM", set())
+            ty = round(PH - 1.75, 2) if bottom else 0.72
+            right_edge = min(t["right"], PW - 0.8) if on_left else max(t["right"], PW + 5.0)
+            if pg_no in getattr(C, "TITLE_RIGHT_ALIGN", set()):
+                right_edge = (PW - 1.0) if on_left else (SW - 1.0)
+            max_w = (right_edge - SAFE_CM) if on_left else (right_edge - (PW + 0.8))
+            tw = estimate_title_width_cm(full_title, pt, max(5.0, max_w))
+            tx = round(right_edge - tw, 2)
+            if not on_left and tx < PW + 0.6:
+                tx = round(PW + 0.6, 2)
+            color, shadow = sample_ink(frames, (tx, ty, tx + tw, ty + 1.15))
+            texts.append(
+                make_text(
+                    full_title,
+                    tx,
+                    ty,
+                    tw,
+                    1.15,
+                    role="page_title",
+                    size_pt=pt,
+                    bold=True,
+                    color=color,
+                    shadow=shadow,
+                )
             )
-        )
 
     return frames, texts
 
@@ -512,9 +520,9 @@ def attach_qrs_and_avoid_title_collisions(
                         t["w"] = round(new_right - new_left, 2)
 
     for q, ox, url in qrs_for_spread:
-        qx = round(ox + float(q["x"]), 2)
-        qy = round(float(q["y"]), 2)
-        qs = round(float(q["s"]), 2)
+        qx = round(ox + float(q.get("x", 1.0)), 2)
+        qy = round(float(q.get("y", QR_DEFAULT_Y)), 2)
+        qs = round(float(q.get("s", QR_DEFAULT_SIZE)), 2)
         label = resolve_qr_label(q)
         qr_entry = {
             "page": q["page"],
@@ -647,6 +655,8 @@ def build_cover_spread(editor_index: int, photos_by_n: dict[int, dict[str, Any]]
                 )
             )
     if spine_txt:
+        spine_color = str(getattr(C, "SPINE_COLOR", "#1F2328") or "#1F2328")
+        spine_pt = float(getattr(C, "SPINE_SIZE_PT", 14) or 14)
         texts.append(
             make_text(
                 spine_txt,
@@ -655,10 +665,10 @@ def build_cover_spread(editor_index: int, photos_by_n: dict[int, dict[str, Any]]
                 1.0,
                 PH - 4.0,
                 role="spine_title",
-                size_pt=12,
+                size_pt=spine_pt,
                 bold=True,
                 align="center",
-                color="#1F2328",
+                color=spine_color,
                 shadow=False,
                 angle=90.0,
             )
@@ -672,7 +682,7 @@ def build_cover_spread(editor_index: int, photos_by_n: dict[int, dict[str, Any]]
         "pages": [],
         "w_cm": SW,
         "h_cm": PH,
-        "bg_color": "#FFFFFF",
+        "bg_color": str(getattr(C, "COVER_BG_COLOR", "#FFFFFF") or "#FFFFFF"),
         "frames": frames,
         "texts": texts,
         "qrs": [],

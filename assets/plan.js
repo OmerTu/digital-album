@@ -143,7 +143,11 @@ document.querySelectorAll('.ph').forEach(el => {
       openCropModal(n);
     } else if (e.target.closest('.mk')) {
       e.stopPropagation();
-      toggle(n, 'replace');
+      if (M[n] && M[n].kind === 'replace') {
+        toggle(n, 'replace');
+      } else {
+        show(n, { focusReplace: true });
+      }
     } else if (e.target.closest('.mk-q')) {
       e.stopPropagation();
       toggle(n, 'question');
@@ -478,16 +482,50 @@ document.getElementById('copy').onclick = async () => {
 document.getElementById('clear').onclick = () => { if (confirm('Clear all marks?')) { M = {}; save(); } };
 
 const lb = document.getElementById('lb');
-function show(n) {
+
+function placeStem(pl) {
+  return String(pl || '').split(/[–—(·,]/)[0].trim().toLowerCase().slice(0, 16);
+}
+
+function isSamePlace(p, x) {
+  if (!p || !x) return false;
+  if (p.sec && x.sec && p.sec === x.sec) return true;
+  const sp = placeStem(p.pl);
+  const sx = placeStem(x.pl);
+  return sp.length >= 4 && sp === sx;
+}
+
+function isSameDay(p, x) {
+  if (!p || !x) return false;
+  if (p.day && x.day) return p.day === x.day;
+  return !!(p.d && x.d && p.d === x.d);
+}
+
+function timeDeltaLabel(p, x) {
+  if (p.cts && x.cts) {
+    const mins = Math.round(Math.abs(x.cts - p.cts) / 60000);
+    if (mins <= 1) return isHebrew ? 'אותו רגע' : 'same moment';
+    if (mins < 60) return isHebrew ? `±${mins} דק׳` : `±${mins}m`;
+    if (isSameDay(p, x)) {
+      const hrs = Math.max(1, Math.round(mins / 60));
+      return isHebrew ? `±${hrs} שע׳` : `±${hrs}h`;
+    }
+  }
+  return x.d || '';
+}
+
+function show(n, opts = {}) {
   n = String(n); const p = D[n]; const m = M[n];
+  if (!p) return;
   const status = p.k ? `<b style="color:var(--keep)">Kept</b> · page ${p.pg}${p.h ? ' (full page / spread)' : ''}` : (p.sc ? `<b style="color:var(--cut)">Cut for space</b>` : `<b style="color:var(--out)">Left out</b>`);
+  const focusReplace = !!opts.focusReplace;
 
   let actHtml = '';
   if (p.k) {
     const isRep = m && m.kind === 'replace';
     const isQ = m && m.kind === 'question';
     actHtml = `
-      <button class="${isRep ? 'btn-mark' : ''}" id="bm">${isRep ? '✓ Marked for replacement' : 'Mark for replacement'}</button>
+      <button class="${isRep ? 'btn-mark' : ''}" id="bm">${isRep ? (m.with ? (isHebrew ? `✓ יוחלף ב-#${m.with} (בטל)` : `✓ Replace with #${m.with} (undo)`) : (isHebrew ? '✓ מסומן להסרה (בטל)' : '✓ Marked to remove (undo)')) : (isHebrew ? '✕ הסר ללא החלפה' : '✕ Remove (no replacement)')}</button>
       <button class="${isQ ? 'btn-mark' : ''}" id="bm-q" style="background:${isQ ? '#d97706' : '#f59e0b'};color:#fff">${isQ ? (isHebrew ? '✓ מסומן עם ?' : '✓ Marked with ?') : (isHebrew ? '? סמן בסימן שאלה' : '? Mark with question mark')}</button>
     `;
   } else {
@@ -499,68 +537,223 @@ function show(n) {
     `;
   }
 
+  const timeMeta = [p.pl, p.d, p.tm].filter(Boolean).join(' · ');
+  const repBanner = (p.k && m && m.kind === 'replace' && m.with)
+    ? `<div class="rep-banner">✓ ${isHebrew ? `נבחרה החלפה: תמונה #${p.n} ← #${m.with}` : `Replacement selected: #${p.n} ← #${m.with}`} <button type="button" id="rep-done">${isHebrew ? 'סיום וסגירה' : 'Done'}</button></div>`
+    : '';
+
   document.getElementById('lbin').innerHTML = `
     <div class="cmp"><img src="${src(n)}" alt="before"><img src="${src(n)}" alt="after" style="filter:${filt(p.t)}"></div>
-    <div class="meta">
-      <h3>Photo #${p.n}</h3>
+    <div class="meta" dir="${isHebrew ? 'rtl' : 'ltr'}">
+      <h3>${isHebrew ? `תמונה #${p.n}` : `Photo #${p.n}`}</h3>
       <p>${status}</p>
-      <p><b>${p.pl}</b> · ${p.d}</p>
-      <p>${p.s}</p>
-      ${p.k ? '' : `<p><b>Why out:</b> ${p.r}</p>`}${p.note ? `<p><b>Note:</b> ${p.note}</p>` : ''}
-      ${p.fr ? `<p><b>Frame:</b> ${p.fr}</p>` : ''}
-      <p><b>Tuning:</b> ${p.tt}</p>
+      <p><b>${escAttr(timeMeta)}</b></p>
+      <p>${escAttr(p.s)}</p>
+      ${p.k ? '' : `<p><b>Why out:</b> ${escAttr(p.r)}</p>`}${p.note ? `<p><b>Note:</b> ${escAttr(p.note)}</p>` : ''}
+      ${p.fr ? `<p><b>Frame:</b> ${escAttr(p.fr)}</p>` : ''}
+      <p><b>Tuning:</b> ${escAttr(p.tt)}</p>
       ${p.acrop ? `<p><b>Crop:</b> ${isHebrew ? 'חיתוך מאושר' : 'Approved crop'} [${p.acrop.box.join(', ')}]${p.acrop.reason ? ' — ' + escAttr(p.acrop.reason) : ''}</p>` : ''}
       ${p.scrop ? `<p><b>${isHebrew ? 'הצעת חיתוך אופציונלית:' : 'Optional suggested crop:'}</b> ${escAttr(p.scrop.reason || '')} <button type="button" id="bcrop" style="background:${getCropDecision(n) === 'approve' ? '#15803d' : '#4f46e5'};color:#fff;margin-inline-start:6px">${cropChipLabel(getCropDecision(n))} · ${isHebrew ? 'לפני / אחרי' : 'Before / After'}</button></p>` : ''}
-      <p class="muted">Reviewer hint: ${p.fx || 'none'} · quality ${p.q}/5 · ratio ${p.ar}</p>
-      <p class="he muted">${S[p.sec] ? S[p.sec].he : ''}</p>
+      <p class="muted">Reviewer hint: ${escAttr(p.fx || 'none')} · quality ${p.q}/5 · ratio ${p.ar}</p>
+      <p class="he muted">${S[p.sec] ? escAttr(S[p.sec].he) : ''}</p>
       <div class="actions">
         ${actHtml}
         <button id="bzoom" style="background:#2563eb;color:#fff">${isHebrew ? '🔍 הגדל תמונה (איכות מקסימלית)' : '🔍 Enlarge high-res'}</button>
-        <button id="bc">Close</button>
+        <button id="bc">${isHebrew ? 'סגור' : 'Close'}</button>
       </div>
-      ${p.k ? `<div class="pick"><b>Replace with:</b> <span class="muted">click a photo from this place, or type a number</span>
+      ${repBanner}
+      ${p.k ? `<div class="pick rep-pick ${focusReplace ? 'rep-focus' : ''}" id="rep-pick">
+        <div class="rep-head">
+          <b>${isHebrew ? 'החלף בתמונה חלופית:' : 'Replace with:'}</b>
+          <span class="muted">${isHebrew ? 'מוצע אוטומטית מאותו יום ומקום (קרובות בזמן ראשונות)' : 'suggested from the same day & place (closest in time first)'}</span>
+        </div>
+        <div class="rep-tabs" id="rep-tabs"></div>
+        <div class="rep-bar">
+          <input type="search" id="bw" placeholder="${isHebrew ? 'מספר # או חיפוש...' : 'Photo # or search...'}" value="${m && m.kind === 'replace' && m.with ? m.with : ''}">
+          <label class="rep-chk"><input type="checkbox" id="rep-inalb"> ${isHebrew ? 'כולל תמונות שכבר באלבום' : 'Include in-album'}</label>
+          ${m && m.kind === 'replace' && m.with ? `<button type="button" id="nowith">${isHebrew ? 'הסר ללא החלפה' : 'No replacement'}</button>` : ''}
+        </div>
         <div class="cands" id="cands"></div>
-        <div class="actions"><input type="search" id="bw" placeholder="Photo #" value="${m && m.kind === 'replace' && m.with ? m.with : ''}" style="width:110px"><button id="more">More from nearby places</button>${m && m.kind === 'replace' && m.with ? '<button id="nowith">No replacement</button>' : ''}</div></div>
-        <div class="pick"><b>Swap with</b> <span class="muted">another photo on this page / spread (they trade places)</span>
+      </div>
+      <div class="pick"><b>${isHebrew ? 'החלפת מיקום (Swap)' : 'Swap with'}</b> <span class="muted">${isHebrew ? 'עם תמונה אחרת באותו עמוד / כפולה' : 'another photo on this page / spread (they trade places)'}</span>
         <div class="cands" id="mates"></div></div>` : ''}
-      <input type="text" id="bn" placeholder="Optional note (e.g. crop less, brighter, question details)" value="${m ? (m.note || '').replace(/"/g, '&quot;') : ''}">
-      <p class="muted">Left: before · Right: after tuning (preview)</p>
+      <input type="text" id="bn" placeholder="${isHebrew ? 'הערה אופציונלית (למשל: להבהיר, לחתוך פחות, פרטי שאלה)' : 'Optional note (e.g. crop less, brighter, question details)'}" value="${m ? (m.note || '').replace(/"/g, '&quot;') : ''}">
+      <p class="muted">${isHebrew ? 'שמאל: לפני · ימין: אחרי שיפור (תצוגה מקדימה)' : 'Left: before · Right: after tuning (preview)'}</p>
     </div>`;
 
-  document.getElementById('bm').onclick = () => { toggle(n, p.k ? 'replace' : 'add'); show(n); };
+  document.getElementById('bm').onclick = () => {
+    if (p.k) {
+      if (M[n] && M[n].kind === 'replace') {
+        toggle(n, 'replace');
+        show(n);
+      } else {
+        M[n] = { ...(M[n] || {}), kind: 'replace', with: '', note: (M[n] && M[n].note) || '' };
+        save();
+        if (focusReplace) lb.classList.remove('show');
+        else show(n);
+      }
+    } else {
+      toggle(n, 'add');
+      show(n);
+    }
+  };
   if (document.getElementById('bm-q')) {
     document.getElementById('bm-q').onclick = () => { toggle(n, 'question'); show(n); };
   }
   if (document.getElementById('bm-star')) {
     document.getElementById('bm-star').onclick = () => { toggle(n, 'star'); show(n); };
   }
-  document.getElementById('bzoom').onclick = () => { lb.classList.remove('show'); zoomPhoto(n); };
+  document.getElementById('bzoom').onclick = () => { zoomPhoto(n); };
   if (document.getElementById('bcrop')) {
     document.getElementById('bcrop').onclick = () => { lb.classList.remove('show'); openCropModal(n); };
   }
+  if (document.getElementById('rep-done')) {
+    document.getElementById('rep-done').onclick = () => lb.classList.remove('show');
+  }
 
   if (p.k) {
-    const setWith = w => { M[n] = { ...(M[n] || {}), kind: 'replace', with: w ? String(w) : '', note: (M[n] && M[n].note) || '' }; save(); show(n); };
-    const secs = Object.keys(S).sort(); const si = secs.indexOf(p.sec);
-    const fill = wide => {
-      const near = wide ? secs.slice(Math.max(0, si - 1), si + 2) : [p.sec];
-      const list = Object.values(D).filter(x => near.includes(x.sec) && String(x.n) !== n && (!x.k || wide)).sort((a, b) => (a.k - b.k) || (b.sc - a.sc) || (a.o - b.o));
-      document.getElementById('cands').innerHTML = list.map(x => `<div class="cand ${m && m.with == x.n ? 'sel' : ''} ${x.k ? 'inalb' : ''}" data-w="${x.n}" title="${escAttr(x.s)}"><img src="${src(x.n)}" alt="#${x.n}" style="--f:${filt(x.t)}"><i>${x.n}</i>${x.k ? '<em>in album</em>' : x.sc ? '<em>cut</em>' : ''}</div>`).join('') || '<span class="muted">No other photos from this place — try "More from nearby places" or type a number.</span>';
-      document.querySelectorAll('#cands .cand').forEach(c => c.onclick = () => setWith(c.dataset.w));
+    const setWith = w => {
+      M[n] = { ...(M[n] || {}), kind: 'replace', with: w ? String(w) : '', note: (M[n] && M[n].note) || '' };
+      save();
+      show(n, { focusReplace });
     };
-    fill(false);
-    document.getElementById('mates').innerHTML = (p.mt || []).map(x => `<div class="cand ${m && m.kind === 'swap' && m.with == x ? 'sel' : ''}" data-s="${x}" title="${escAttr(D[x].s)}"><img src="${src(x)}" alt="#${x}" style="--f:${filt(D[x].t)}"><i>${x}</i></div>`).join('') || '<span class="muted">This photo is alone on its page.</span>';
+
+    const allOtherPhotos = Object.values(D).filter(x => String(x.n) !== n && !x.vid);
+    const sameBoth = allOtherPhotos.filter(x => isSameDay(p, x) && isSamePlace(p, x));
+    const sameDay = allOtherPhotos.filter(x => isSameDay(p, x));
+    const samePlace = allOtherPhotos.filter(x => isSamePlace(p, x));
+    const unkeptCount = arr => arr.filter(x => !x.k).length;
+
+    const tabDefs = [
+      { id: 'both', label: isHebrew ? 'אותו יום ומקום' : 'Same day & place', pool: sameBoth },
+      { id: 'day', label: (isHebrew ? 'אותו יום' : 'Same day') + (p.d ? ` (${p.d})` : ''), pool: sameDay },
+      { id: 'place', label: isHebrew ? 'אותו מקום' : 'Same place', pool: samePlace },
+      { id: 'all', label: isHebrew ? 'כל התמונות' : 'All candidates', pool: allOtherPhotos },
+    ];
+
+    let activeTab = (opts.repTab)
+      || (unkeptCount(sameBoth) > 0 ? 'both'
+        : unkeptCount(sameDay) > 0 ? 'day'
+        : unkeptCount(samePlace) > 0 ? 'place' : 'all');
+    let includeInAlb = !!opts.includeInAlb;
+
+    const scoreCandidate = x => {
+      const starred = (M[String(x.n)] && M[String(x.n)].kind === 'star') ? 0 : 1;
+      const inAlb = x.k ? 1 : 0;
+      const dtMin = (p.cts && x.cts) ? Math.abs(x.cts - p.cts) / 60000 : 999999;
+      const burst = dtMin <= 15 ? 0 : 1;
+      const bothMatch = (isSameDay(p, x) && isSamePlace(p, x)) ? 0 : (isSameDay(p, x) || isSamePlace(p, x)) ? 1 : 2;
+      const spaceCut = x.sc ? 0 : 1;
+      const qual = -(x.q || 0);
+      return [inAlb, starred, burst, bothMatch, Math.round(dtMin / 5), spaceCut, qual, x.o || 0];
+    };
+
+    const cmpScore = (a, b) => {
+      const sa = scoreCandidate(a), sb = scoreCandidate(b);
+      for (let i = 0; i < sa.length; i++) {
+        if (sa[i] !== sb[i]) return sa[i] - sb[i];
+      }
+      return 0;
+    };
+
+    const renderTabs = () => {
+      const tabsEl = document.getElementById('rep-tabs');
+      if (!tabsEl) return;
+      tabsEl.innerHTML = tabDefs.map(t => {
+        const cnt = includeInAlb ? t.pool.length : unkeptCount(t.pool);
+        return `<button type="button" class="rep-tab ${activeTab === t.id ? 'on' : ''}" data-tab="${t.id}">${escAttr(t.label)} <span class="rep-cnt">${cnt}</span></button>`;
+      }).join('');
+      tabsEl.querySelectorAll('.rep-tab').forEach(btn => {
+        btn.onclick = () => { activeTab = btn.dataset.tab; renderTabs(); renderCands(); };
+      });
+    };
+
+    const renderCands = () => {
+      const qRaw = (document.getElementById('bw')?.value || '').trim();
+      const qClean = qRaw.replace(/^#/, '').toLowerCase();
+      const def = tabDefs.find(t => t.id === activeTab) || tabDefs[0];
+      let pool = def.pool;
+      // If user typed a specific photo number, search across all photos so typing any # works immediately
+      if (qClean && /^\d+$/.test(qClean) && D[qClean] && !D[qClean].vid && qClean !== n) {
+        pool = [D[qClean], ...pool.filter(x => String(x.n) !== qClean)];
+      } else {
+        pool = pool.filter(x => includeInAlb || !x.k || (m && String(m.with) === String(x.n)));
+        if (qClean) {
+          pool = pool.filter(x => String(x.n) === qClean || (`${x.pl} ${x.s} ${x.r} ${x.d}`).toLowerCase().includes(qClean));
+        }
+        pool = [...pool].sort(cmpScore);
+      }
+
+      const candsEl = document.getElementById('cands');
+      if (!candsEl) return;
+      candsEl.innerHTML = pool.slice(0, 80).map(x => {
+        const isSel = m && m.kind === 'replace' && String(m.with) === String(x.n);
+        const isStar = M[String(x.n)] && M[String(x.n)].kind === 'star';
+        const dtLbl = timeDeltaLabel(p, x);
+        const badges = [];
+        if (isStar) badges.push('<span class="cand-b star">★</span>');
+        if (dtLbl) badges.push(`<span class="cand-b dt">${escAttr(dtLbl)}</span>`);
+        if (x.k) badges.push(`<span class="cand-b alb">${isHebrew ? `עמ׳ ${x.pg}` : `p.${x.pg}`}</span>`);
+        else if (x.sc) badges.push(`<span class="cand-b cut">${isHebrew ? 'נחתך' : 'cut'}</span>`);
+        const tip = `${x.pl || ''} · ${x.d || ''} ${x.tm || ''} · ${x.s || ''}${!x.k && x.r ? ' — ' + x.r : ''}`;
+        return `<div class="cand ${isSel ? 'sel' : ''} ${x.k ? 'inalb' : ''}" data-w="${x.n}" title="${escAttr(tip)}">
+          <div class="cand-imgwrap">
+            <img src="${src(x.n)}" alt="#${x.n}" style="--f:${filt(x.t)}">
+            <i>${x.n}</i>
+            <button type="button" class="cand-zoom" data-z="${x.n}" title="${isHebrew ? 'הגדל תמונה 🔍' : 'Enlarge 🔍'}">🔍</button>
+            <div class="cand-badges">${badges.join('')}</div>
+          </div>
+          <div class="cand-cap">${escAttr(x.s || x.pl || '')}</div>
+        </div>`;
+      }).join('') || `<span class="muted">${isHebrew ? 'אין תמונות חלופיות בסינון הזה — נסו את הטאב "אותו יום" או "כל התמונות".' : 'No candidate photos in this tab — try "Same day" or "All candidates".'}</span>`;
+
+      candsEl.querySelectorAll('.cand').forEach(c => {
+        c.onclick = e => {
+          const zbtn = e.target.closest('.cand-zoom');
+          if (zbtn) {
+            e.stopPropagation();
+            zoomPhoto(zbtn.dataset.z);
+            return;
+          }
+          setWith(c.dataset.w);
+        };
+      });
+    };
+
+    renderTabs();
+    renderCands();
+
+    const chkInAlb = document.getElementById('rep-inalb');
+    if (chkInAlb) {
+      chkInAlb.checked = includeInAlb;
+      chkInAlb.onchange = () => { includeInAlb = chkInAlb.checked; renderTabs(); renderCands(); };
+    }
+
+    const bwEl = document.getElementById('bw');
+    if (bwEl) {
+      bwEl.oninput = () => renderCands();
+      bwEl.onkeydown = e => {
+        if (e.key === 'Enter') {
+          const w = bwEl.value.trim().replace(/^#/, '');
+          if (D[w] && !D[w].vid && w !== n) setWith(w);
+        }
+      };
+    }
+
+    document.getElementById('mates').innerHTML = (p.mt || []).map(x => `<div class="cand ${m && m.kind === 'swap' && m.with == x ? 'sel' : ''}" data-s="${x}" title="${escAttr(D[x].s)}"><div class="cand-imgwrap"><img src="${src(x)}" alt="#${x}" style="--f:${filt(D[x].t)}"><i>${x}</i></div></div>`).join('') || `<span class="muted">${isHebrew ? 'תמונה יחידה בעמוד זה.' : 'This photo is alone on its page.'}</span>`;
     document.querySelectorAll('#mates .cand').forEach(c => c.onclick = () => { const w = c.dataset.s;
       if (M[n] && M[n].kind === 'swap' && M[n].with === w) { M[n].kind = ''; M[n].with = ''; cleanupMark(n); }
       else M[n] = { ...(M[n] || {}), kind: 'swap', with: w, note: (M[n] && M[n].note) || '' };
       save(); show(n); });
-    document.getElementById('more').onclick = () => fill(true);
-    document.getElementById('bw').onchange = e => { const w = e.target.value.trim().replace('#', ''); if (D[w]) setWith(w); };
     const nw = document.getElementById('nowith'); if (nw) nw.onclick = () => setWith('');
   }
   document.getElementById('bc').onclick = () => lb.classList.remove('show');
   document.getElementById('bn').oninput = e => { M[n] = { ...(M[n] || {}), kind: (M[n] && M[n].kind) || (p.k ? 'replace' : 'add'), note: e.target.value }; save(); };
   lb.classList.add('show');
+  if (focusReplace) {
+    const rp = document.getElementById('rep-pick');
+    if (rp) rp.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
 }
 lb.onclick = e => { if (e.target === lb) lb.classList.remove('show'); };
 
@@ -643,14 +836,14 @@ function updateZoomActions(n) {
     const isQ = m && m.kind === 'question';
     actDiv.innerHTML = `
       <button type="button" class="photolb-btn btn-replace ${isRep ? 'btn-active' : ''}" id="z-rep">
-        ${isRep ? (isHebrew ? '✓ מסומן להחלפה' : '✓ Marked for replacement') : (isHebrew ? '✕ סמן להחלפה' : '✕ Mark for replacement')}
+        ${isRep ? (m.with ? (isHebrew ? `✓ יוחלף ב-#${m.with}` : `✓ Replace with #${m.with}`) : (isHebrew ? '✓ מסומן להסרה' : '✓ Marked to remove')) : (isHebrew ? '✕ החלף (מאותו יום/מקום)' : '✕ Replace (same day/place)')}
       </button>
       <button type="button" class="photolb-btn btn-question ${isQ ? 'btn-active' : ''}" id="z-q">
         ${isQ ? (isHebrew ? '✓ מסומן בסימן שאלה (?)' : '✓ Marked with ?') : (isHebrew ? '? סמן בסימן שאלה' : '? Mark with question mark')}
       </button>
       ${cropBtnHtml}
     `;
-    document.getElementById('z-rep').onclick = () => toggle(n, 'replace');
+    document.getElementById('z-rep').onclick = () => { closeZoom(); show(n, { focusReplace: true }); };
     document.getElementById('z-q').onclick = () => toggle(n, 'question');
   } else {
     const isAdd = m && m.kind === 'add';

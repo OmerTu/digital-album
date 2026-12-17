@@ -8,12 +8,19 @@ Tuning = brightness / contrast / saturation in percent from plan.json (same valu
 import json
 import math
 import os
+import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
-from PIL import Image, ImageEnhance, ImageOps
+from PIL import Image, ImageEnhance, ImageOps, UnidentifiedImageError
 import sys
+
+try:
+    import pillow_heif  # type: ignore
+    pillow_heif.register_heif_opener()
+except Exception:
+    pass
 
 sys.path.insert(0, os.getcwd())
 try:
@@ -69,17 +76,58 @@ def level(im: Image.Image, deg: float) -> Image.Image:
     return out.crop((round((w - cw) / 2), round((h - ch) / 2), round((w + cw) / 2), round((h + ch) / 2)))
 
 
+def _is_heif_bytes(path: str) -> bool:
+    """Detect ISO BMFF HEIC/HEIF/AVIF magic header even when saved with a .jpg extension."""
+    try:
+        with open(path, "rb") as f:
+            hdr = f.read(32)
+        return len(hdr) >= 12 and hdr[4:8] == b"ftyp" and any(
+            brand in hdr[8:28] for brand in (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1", b"heim", b"heis")
+        )
+    except OSError:
+        return False
+
+
+def open_image_rgb(src: str) -> tuple[Image.Image, bool]:
+    """Open original photo as orientation-corrected RGB, auto-converting iPhone HEIC/HEIF via pillow_heif or macOS sips."""
+    try:
+        with Image.open(src) as raw:
+            return ImageOps.exif_transpose(raw).convert("RGB"), False
+    except (UnidentifiedImageError, OSError):
+        pass
+
+    # Fallback for iPhone HEIC/HEIF originals when pillow_heif is not installed
+    conv = os.path.splitext(src)[0] + "_converted.jpg"
+    if not (os.path.exists(conv) and os.path.getsize(conv) > 10_000):
+        sips = shutil.which("sips")
+        heif_conv = shutil.which("heif-convert")
+        if sips:
+            res = subprocess.run([sips, "-s", "format", "jpeg", "-s", "formatOptions", "98", src, "--out", conv],
+                                 capture_output=True, text=True, timeout=120)
+            if res.returncode != 0 or not os.path.exists(conv):
+                raise RuntimeError(f"sips failed to convert HEIC original {src}: {res.stderr.strip()}")
+        elif heif_conv:
+            res = subprocess.run([heif_conv, "-q", "98", src, conv], capture_output=True, text=True, timeout=120)
+            if res.returncode != 0 or not os.path.exists(conv):
+                raise RuntimeError(f"heif-convert failed on {src}: {res.stderr.strip()}")
+        else:
+            kind = "HEIC/HEIF" if _is_heif_bytes(src) else "unsupported format"
+            raise RuntimeError(f"Cannot decode {kind} image {src} — install pillow-heif or run on macOS (sips)")
+    with Image.open(conv) as raw:
+        return ImageOps.exif_transpose(raw).convert("RGB"), True
+
+
 def fetch(p: dict) -> str:
     """Original file (=d keeps full resolution)."""
     path = f"originals/{p['n']:03d}.jpg"
     if not os.path.exists(path) or os.path.getsize(path) < 50_000:
-        subprocess.run(["curl", "-s", "-o", path, p["url"] + "=d"], timeout=300)
+        subprocess.run(["curl", "-sL", "-o", path, p["url"] + "=d"], timeout=300)
     return path
 
 
-def tune(p: dict, src: str) -> str:
-    """Apply the plan's tuning and save the print file."""
-    im = ImageOps.exif_transpose(Image.open(src)).convert("RGB")
+def tune(p: dict, src: str) -> tuple[str, bool]:
+    """Apply the plan's tuning and save the print file; returns (out_path, was_heic_converted)."""
+    im, converted = open_image_rgb(src)
     extra = EXTRA_TUNE.get(p["n"], {})
     if extra.get("rotate"):  # straighten (degrees, + = counter-clockwise), then trim the tilted edges, same aspect
         im = level(im, extra["rotate"])
@@ -96,7 +144,7 @@ def tune(p: dict, src: str) -> str:
     im = ImageEnhance.Color(im).enhance(1 + t["sat"] / 100)
     out = f"ready/photos/{p['page'] or 0:03d}_{p['n']:03d}.jpg"  # page 0 = cover only
     im.save(out, "JPEG", quality=95, subsampling=0)
-    return out
+    return out, converted
 
 
 def main() -> None:
@@ -111,14 +159,18 @@ def main() -> None:
     with ThreadPoolExecutor(8) as ex:
         srcs = list(ex.map(fetch, keep))
     with ThreadPoolExecutor(6) as ex:
-        outs = list(ex.map(lambda a: tune(*a), zip(keep, srcs)))
+        results = list(ex.map(lambda a: tune(*a), zip(keep, srcs)))
+    outs = [r[0] for r in results]
+    heic_count = sum(1 for r in results if r[1])
     old = {i["n"]: i for i in json.load(open("ready/photos/index.json"))} if os.path.exists("ready/photos/index.json") else {}
     for p, o in zip(keep, outs):
-        old[p["n"]] = {"n": p["n"], "page": p["page"], "file": o, "w": Image.open(o).width, "h": Image.open(o).height}
+        with Image.open(o) as im_o:
+            old[p["n"]] = {"n": p["n"], "page": p["page"], "file": o, "w": im_o.width, "h": im_o.height}
     index = sorted(old.values(), key=lambda i: (i["page"] or 0, i["n"]))
     json.dump(index, open("ready/photos/index.json", "w"), indent=1)
     small = [i for i in index if max(i["w"], i["h"]) < 2000]
-    print(f"{len(index)} print files in ready/photos; low-resolution originals: {[(i['n'], i['w'], i['h']) for i in small]}")
+    heic_note = f" ({heic_count} HEIC converted)" if heic_count else ""
+    print(f"{len(index)} print files in ready/photos{heic_note}; low-resolution originals: {[(i['n'], i['w'], i['h']) for i in small]}")
 
 
 if __name__ == "__main__":

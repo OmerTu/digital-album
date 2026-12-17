@@ -22,7 +22,9 @@ import album_config as C  # noqa: E402
 
 MAX_SIDE = 3600
 MAX_SPREAD_SIDE = 7200  # preserve full 300-dpi resolution for 2-page panoramas (58 cm = 6850 px at 300 dpi)
-BATCH_BYTES = 9_500_000
+LUPA_BATCH_BYTES = 9_500_000  # Lupa enforces a ~10 MB per-upload limit
+PICABOOK_BATCH_BYTES = int(getattr(C, "PICABOOK_BATCH_BYTES", 180_000_000))  # Picabook handles large multi-file uploads cleanly (1–2 batches)
+PICABOOK_BATCH_MAX_FILES = int(getattr(C, "PICABOOK_BATCH_MAX_FILES", 100))
 
 
 def stamp(p: dict) -> datetime:
@@ -70,9 +72,10 @@ def main() -> None:
                 big[pg["photos"][0]] = ("spread", pg, pages[i + 1])
 
     files = []
-    if os.path.exists("map/route_map.png") and not os.path.exists("ready/upload/003_map.jpg"):  # the route-map page
+    has_map_page = any(pg.get("kind") == "map" for pg in pages)
+    if has_map_page and os.path.exists("map/route_map.png") and not os.path.exists("ready/upload/003_map.jpg"):  # the route-map page
         save_with_time(Image.open("map/route_map.png").convert("RGB"), "ready/upload/003_map.jpg", datetime(2001, 1, 4, 8, 0, 0), quality=92)
-    if os.path.exists("ready/upload/003_map.jpg"):
+    if has_map_page and os.path.exists("ready/upload/003_map.jpg"):
         files.append("ready/upload/003_map.jpg")
 
     order = sorted((p for p in photos.values() if p["keep"] and p["page"]), key=lambda p: (p["page"], p["album_order"]))
@@ -98,10 +101,13 @@ def main() -> None:
             save_with_time(im, out, stamp(p))
         files.append(out)
 
+    is_picabook = str(getattr(C, "COMPANY", "Picabook")).lower() == "picabook"
+    batch_bytes = PICABOOK_BATCH_BYTES if is_picabook else LUPA_BATCH_BYTES
+    batch_max_files = PICABOOK_BATCH_MAX_FILES if is_picabook else 10_000
     batches, cur, size = [], [], 0
     for f in files:
         s = os.path.getsize(f)
-        if cur and size + s > BATCH_BYTES:
+        if cur and (size + s > batch_bytes or len(cur) >= batch_max_files):
             batches.append(cur)
             cur, size = [], 0
         cur.append(os.path.abspath(f))
@@ -111,7 +117,7 @@ def main() -> None:
     json.dump(batches, open("ready/upload/batches.json", "w"), indent=1)
     total = sum(os.path.getsize(f) for f in files)
     print(f"{len(files)} files ({sum(1 for f in files if 'fullpage' in f)} full pages, {sum(1 for f in files if 'spread' in f)} spreads), "
-          f"{total / 1e6:.1f} MB, {len(batches)} upload batches")
+          f"{total / 1e6:.1f} MB, {len(batches)} upload batch(es) ({'Picabook' if is_picabook else 'Lupa'})")
 
 
 if __name__ == "__main__":

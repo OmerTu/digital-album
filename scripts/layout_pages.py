@@ -10,6 +10,7 @@ import layout
 from layout import GAP, best_layout
 
 COMPANY = "Picabook"
+ALBUM_PRESET: str | None = None
 PW: float | None = None
 PH: float | None = None
 BOX: tuple | None = None
@@ -17,6 +18,23 @@ SPREAD_BOX: tuple | None = None
 INTRO_BOX: tuple | None = None
 INTRO_SPREAD_BOX: tuple | None = None
 TEXT_BOX: tuple | None = None
+ALIGN_SPREAD_MARGINS: bool | None = None
+CLEAN_MARGIN_Y: float | None = None
+HEADER_MARGIN_TOP: float | None = None
+MARGIN_X: float | None = None
+MARGIN_BOTTOM: float | None = None
+NO_PAGE_TITLES: bool | None = None
+MAX_PHOTOS_PER_PAGE: int | None = None
+QR_CODES: list[dict] = []
+QR_DEFAULT_Y: float | None = None
+QR_DEFAULT_SIZE: float | None = None
+QR_CLEAR_BELOW: float | None = None
+HIDDEN_TITLES: dict[int, list[str]] = {}
+EXTRA_TITLES: dict[int, str] = {}
+TITLE_BOTTOM: set[int] = set()
+HERO_TITLE_PAGES: set[int] = set()
+NO_MERGE_PAGES: set[int] = set()
+MIRROR_PAGES: set[int] = set()
 SWAPS: list[tuple[int, int]] = []  # photo pairs that trade places (from the review marks)
 SAME_SIZE: list[tuple[int, ...]] = []  # photos shown side by side at the same height
 LOW_FILL = 0.86
@@ -28,18 +46,107 @@ FILL_PICKS: list[int] = []
 LOCK_FILE = ""  # when the book is locked, the fill-up may only re-add FILL_PICKS
 import os, sys  # noqa: E401
 sys.path.insert(0, os.getcwd())
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from album_config import *  # noqa: F401,F403  (per-album settings; run from the album folder)
 except ImportError:
     pass
+from album_presets import resolve_preset  # noqa: E402
+_P = resolve_preset(globals())
 PW = float(PW) if PW is not None else (29.0 if str(COMPANY).lower() == "picabook" else 30.0)
 PH = float(PH) if PH is not None else 22.0
-BOX = BOX or (1.0, 2.4, round(PW - 2.0, 2), round(PH - 3.4, 2))
-SPREAD_BOX = SPREAD_BOX or (1.0, 2.4, round(2 * PW - 2.0, 2), round(PH - 3.4, 2))
-INTRO_BOX = INTRO_BOX or (1.0, 2.4, round(PW - 13.2, 2), round(PH - 3.4, 2))
-INTRO_SPREAD_BOX = INTRO_SPREAD_BOX or (1.0, 2.4, round(2 * PW - 13.4, 2), round(PH - 3.4, 2))
-TEXT_BOX = TEXT_BOX or (1.0, 2.4, round(PW - 16.4, 2), round(PH - 3.4, 2))
+_CUSTOM_BOX = BOX is not None
+_CUSTOM_SPREAD_BOX = SPREAD_BOX is not None
+EFF_MARGIN_X = float(_P["MARGIN_X"])
+EFF_MARGIN_BOTTOM = float(_P["MARGIN_BOTTOM"])
+EFF_CLEAN_MARGIN_Y = float(_P["CLEAN_MARGIN_Y"])
+EFF_HEADER_MARGIN_TOP = float(_P["HEADER_MARGIN_TOP"])
+EFF_QR_DEFAULT_Y = float(_P["QR_DEFAULT_Y"])
+EFF_QR_DEFAULT_SIZE = float(_P["QR_DEFAULT_SIZE"])
+EFF_QR_CLEAR_BELOW = float(_P["QR_CLEAR_BELOW"])
+EFF_ALIGN_MARGINS = bool(_P["ALIGN_SPREAD_MARGINS"])
+EFF_NO_TITLES = bool(_P["NO_PAGE_TITLES"])
+EFF_MAX_PER_PAGE = int(_P["MAX_PHOTOS_PER_PAGE"])
+BOX = BOX or (EFF_MARGIN_X, EFF_HEADER_MARGIN_TOP, round(PW - 2 * EFF_MARGIN_X, 2), round(PH - EFF_HEADER_MARGIN_TOP - EFF_MARGIN_BOTTOM, 2))
+SPREAD_BOX = SPREAD_BOX or (EFF_MARGIN_X, EFF_HEADER_MARGIN_TOP, round(2 * PW - 2 * EFF_MARGIN_X, 2), round(PH - EFF_HEADER_MARGIN_TOP - EFF_MARGIN_BOTTOM, 2))
+INTRO_BOX = INTRO_BOX or (EFF_MARGIN_X, EFF_HEADER_MARGIN_TOP, round(PW - 13.2, 2), round(PH - EFF_HEADER_MARGIN_TOP - EFF_MARGIN_BOTTOM, 2))
+INTRO_SPREAD_BOX = INTRO_SPREAD_BOX or (EFF_MARGIN_X, EFF_HEADER_MARGIN_TOP, round(2 * PW - 13.4, 2), round(PH - EFF_HEADER_MARGIN_TOP - EFF_MARGIN_BOTTOM, 2))
+TEXT_BOX = TEXT_BOX or (EFF_MARGIN_X, EFF_HEADER_MARGIN_TOP, round(PW - 16.4, 2), round(PH - EFF_HEADER_MARGIN_TOP - EFF_MARGIN_BOTTOM, 2))
 layout.BIGGER = list(BIGGER)
+
+
+def _pages_with_top_header(pages: list[dict]) -> set[int]:
+    """Return plan page numbers that will display a top page header."""
+    out: set[int] = set()
+    shown: set[str] = set()
+    for pg in pages:
+        no = pg["no"]
+        kind = pg["kind"]
+        has_head = False
+        if no in EXTRA_TITLES and EXTRA_TITLES[no]:
+            has_head = True
+        elif not EFF_NO_TITLES:
+            if kind == "intro" and globals().get("INTRO_TITLE_HE", ""):
+                has_head = True
+            elif kind == "closing" and globals().get("CLOSING_TITLE_HE", ""):
+                has_head = True
+            elif kind in ("photos", "text", "feature") or (kind == "hero" and no in HERO_TITLE_PAGES):
+                hidden = set(HIDDEN_TITLES.get(no, []))
+                for s in (pg.get("secs") or ([pg["sec"]] if pg.get("sec") else [])):
+                    if s not in hidden and s not in shown:
+                        shown.add(s)
+                        has_head = True
+        if has_head and no not in TITLE_BOTTOM:
+            out.add(no)
+    return out
+
+
+def _page_top_band(no: int, header_pages: set[int]) -> float:
+    """Minimum y_top (cm) needed by top QR codes and/or top page header on page `no` (0.0 if clean)."""
+    need = EFF_HEADER_MARGIN_TOP if no in header_pages else 0.0
+    for q in QR_CODES:
+        if int(q.get("page", -1)) != no:
+            continue
+        qy = float(q.get("y", EFF_QR_DEFAULT_Y))
+        qs = float(q.get("s", EFF_QR_DEFAULT_SIZE))
+        if qy < 4.5:  # top-band QR code
+            need = max(need, round(qy + qs + EFF_QR_CLEAR_BELOW, 2))
+    return round(need, 2)
+
+
+def _page_vertical_band(pages: list[dict]) -> dict[int, tuple[float, float]]:
+    """Compute (y0, H) in cm for every page: aligns facing pages of each spread and centers clean pages symmetrically."""
+    header_pages = _pages_with_top_header(pages)
+    bands: dict[int, tuple[float, float]] = {}
+
+    def _from_top(top_need: float) -> tuple[float, float]:
+        if top_need > 0:
+            y0 = round(top_need, 2)
+            return (y0, round(PH - y0 - EFF_MARGIN_BOTTOM, 2))
+        y0 = round(EFF_CLEAN_MARGIN_Y, 2)
+        return (y0, round(PH - 2 * EFF_CLEAN_MARGIN_Y, 2))
+
+    # Single first & last pages
+    if pages:
+        bands[pages[0]["no"]] = _from_top(_page_top_band(pages[0]["no"], header_pages))
+        bands[pages[-1]["no"]] = _from_top(_page_top_band(pages[-1]["no"], header_pages))
+
+    # Interior open spreads (right = 2k, left = 2k+1)
+    box_kinds = ("photos", "intro", "feature")
+    for k in range(1, len(pages) // 2):
+        r, l = pages[2 * k - 1], pages[2 * k]
+        rn, ln = r["no"], l["no"]
+        rt = _page_top_band(rn, header_pages)
+        lt = _page_top_band(ln, header_pages)
+        if EFF_ALIGN_MARGINS and r["kind"] in box_kinds and l["kind"] in box_kinds:
+            shared = max(rt, lt)
+            b = _from_top(shared)
+            bands[rn] = b
+            bands[ln] = b
+        else:
+            bands[rn] = _from_top(rt)
+            bands[ln] = _from_top(lt)
+    return bands
 
 
 
@@ -143,20 +250,24 @@ def main() -> None:
         pg.pop("merged", None)
         pg.pop("titles", None)
         pg["shift"] = 0.0
+    vbands = _page_vertical_band(pages)
     merged = 0
     filled: list[int] = []
     for k in range(1, len(pages) // 2):
         right, left = pages[2 * k - 1], pages[2 * k]  # page 2k is the right-hand page (read first)
+        sy0, sH = vbands.get(right["no"], (SPREAD_BOX[1], SPREAD_BOX[3]))
+        cur_spread_box = SPREAD_BOX if _CUSTOM_SPREAD_BOX else (EFF_MARGIN_X, sy0, round(2 * PW - 2 * EFF_MARGIN_X, 2), sH)
         if right["kind"] == left["kind"] == "intro":
             ns = right["photos"] + left["photos"]
-            ib = INTRO_SPREAD_BOX if INTRO_TEXT_BOX else SPREAD_BOX
+            ib = (INTRO_SPREAD_BOX if _CUSTOM_SPREAD_BOX else (EFF_MARGIN_X, sy0, round(2 * PW - 13.4, 2), sH)) if INTRO_TEXT_BOX else cur_spread_box
             lay = lay_pairs([(n, asp[n]) for n in reversed(ns)], ib[2], ib[3], ib[0], ib[1])
             for pg, shift in ((right, PW), (left, 0.0)):
-                pg["rects"], pg["fill"], pg["merged"], pg["shift"], pg["titles"] = lay["rects"], lay["fill"], True, shift, [{"sec": right["sec"], "right": round(2 * PW - 1.0, 2)}]
+                pg["rects"], pg["fill"], pg["merged"], pg["shift"], pg["titles"] = lay["rects"], lay["fill"], True, shift, [{"sec": right["sec"], "right": round(2 * PW - EFF_MARGIN_X, 2)}]
+                pg["margins"] = {"top": ib[1], "bottom": round(PH - ib[1] - ib[3], 2), "x": EFF_MARGIN_X}
             continue
         if right["kind"] == left["kind"] == "spread" and len(right["photos"]) > 1:  # spread photo + extras on one canvas
             ns = right["photos"]
-            x0, y0, W, H = SPREAD_BOX
+            x0, y0, W, H = cur_spread_box
             main, extras = ns[0], ns[1:]
             mw = min(H * asp[main], W * 0.62)  # the spread photo: full height on the left (may cross the fold)
             mh = mw / asp[main]
@@ -167,10 +278,13 @@ def main() -> None:
             fill = sum(r["w"] * r["h"] for r in rects) / (W * H)
             titles = [{"sec": right["sec"], "right": x0 + W}]
             for pg, shift in ((right, PW), (left, 0.0)):
-                pg.update(kind="photos", rects=rects, fill=round(fill, 3), merged=True, shift=shift, titles=titles)
+                pg.update(kind="photos", rects=rects, fill=round(fill, 3), merged=True, shift=shift, titles=titles,
+                          margins={"top": y0, "bottom": round(PH - y0 - H, 2), "x": EFF_MARGIN_X})
             merged += 1
             continue
         if right["kind"] == left["kind"] == "photos":  # ("feature" pages are never merged)
+            if right["no"] in NO_MERGE_PAGES or left["no"] in NO_MERGE_PAGES:
+                continue
             ns = sorted(right["photos"] + left["photos"], key=lambda n: order[n])
             groups: list[list[int]] = []
             for n in ns:
@@ -180,12 +294,12 @@ def main() -> None:
                     groups.append([n])
             if len(groups) > (3 if SPREAD_3_PLACES else 2):
                 continue
-            box = SPREAD_BOX
+            box = cur_spread_box
             if left.get("textbox"):  # left half of the left page is kept for text
                 tx = TEXT_BOX[0] + TEXT_BOX[2] + 0.8
-                box = (tx, SPREAD_BOX[1], SPREAD_BOX[0] + SPREAD_BOX[2] - tx, SPREAD_BOX[3])
+                box = (tx, cur_spread_box[1], cur_spread_box[0] + cur_spread_box[2] - tx, cur_spread_box[3])
             rects, fill, titles = spread_layout(groups, asp, ph, box)
-            if sum(1 for r in rects if r["x"] + r["w"] > PW + 0.01) > 5 or sum(1 for r in rects if r["x"] < PW - 0.01) > 5:
+            if sum(1 for r in rects if r["x"] + r["w"] > PW + 0.01) > EFF_MAX_PER_PAGE or sum(1 for r in rects if r["x"] < PW - 0.01) > EFF_MAX_PER_PAGE:
                 continue
             # wide margins left? try adding a good photo of the same place that was cut for space
             for _ in range(2):
@@ -199,7 +313,7 @@ def main() -> None:
                 for c in cands:
                     g2 = [sorted(g + [c["n"]], key=lambda n: order[n]) if ph[g[0]]["sec"] == c["sec"] else g for g in groups]
                     r2, f2, t2 = spread_layout(g2, asp, ph, box)
-                    if sum(1 for r in r2 if r["x"] + r["w"] > PW + 0.01) > 5 or sum(1 for r in r2 if r["x"] < PW - 0.01) > 5:
+                    if sum(1 for r in r2 if r["x"] + r["w"] > PW + 0.01) > EFF_MAX_PER_PAGE or sum(1 for r in r2 if r["x"] < PW - 0.01) > EFF_MAX_PER_PAGE:
                         continue
                     rank = (c["n"] in FILL_PICKS, f2)  # photos already reviewed on this spread win over new picks
                     if f2 >= fill + 0.02 and min(max(r["w"], r["h"]) for r in r2) >= 7 and (best is None or rank > best[5]):
@@ -212,6 +326,7 @@ def main() -> None:
                 filled.append(c["n"])
             for pg, shift in ((right, PW), (left, 0.0)):
                 pg["rects"], pg["fill"], pg["merged"], pg["shift"], pg["titles"] = rects, round(fill, 3), True, shift, titles
+                pg["margins"] = {"top": box[1], "bottom": round(PH - box[1] - box[3], 2), "x": EFF_MARGIN_X}
             merged += 1
     for pg in pages:
         k = pg["kind"]
@@ -225,9 +340,15 @@ def main() -> None:
             pg["rects"] = [dict(n=n, **fit(asp[n], 2 * PW, PH))]
             pg["shift"] = PW if pg["half"] == "right" else 0.0
         elif pg["photos"]:
-            box = TITLE_BOX if k == "title" else INTRO_BOX if (k == "intro" and pg.get("half") == "right") else BOX
+            py0, pH = vbands.get(pg["no"], (BOX[1], BOX[3]))
+            cur_box = BOX if _CUSTOM_BOX else (EFF_MARGIN_X, py0, round(PW - 2 * EFF_MARGIN_X, 2), pH)
+            box = TITLE_BOX if k == "title" else INTRO_BOX if (k == "intro" and pg.get("half") == "right") else cur_box
             lay = lay_pairs([(n, asp[n]) for n in pg["photos"]], box[2], box[3], box[0], box[1])
-            pg["rects"], pg["fill"] = lay["rects"], lay["fill"]
+            rects = lay["rects"]
+            if pg["no"] in MIRROR_PAGES:
+                rects = [dict(r, x=round(PW - r["x"] - r["w"], 2)) for r in rects]
+            pg["rects"], pg["fill"] = rects, lay["fill"]
+            pg["margins"] = {"top": box[1], "bottom": round(PH - box[1] - box[3], 2), "x": EFF_MARGIN_X}
         else:
             pg["rects"] = []
     # swaps: exchange two photos' frames (same page, same spread, or different pages); if the shapes differ,
