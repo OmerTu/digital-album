@@ -1,6 +1,7 @@
 # QR codes on album pages
 
 A QR code on an album page opens trip videos, photo sets, or documents (such as the trip plan). Offer one per destination or highlight that has a video set.
+> **Picking the best clips & Hebrew titles:** Run `python3 analyze_videos.py` (`references/video-analysis.md`) to analyze 6 keyframes + audio liveliness on candidate videos, rank the liveliest clips, and surface 1-click suggested Hebrew QR titles inside `album-plan.html` before finalizing `VIDEO_TITLES` and `VIDEO_LINKS`.
 
 ## 1. Create Android-safe standalone video links (after video selection is done)
 - **Why this step is mandatory:** `fetch_album.py` builds default item URLs in the form `https://photos.google.com/share/<ALBUM_ID>/photo/<ITEM_ID>?key=<KEY>`. Those work fine during planning on desktop Web and iOS, **but on Android they open the main album instead of the individual video**.

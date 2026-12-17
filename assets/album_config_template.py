@@ -96,6 +96,12 @@ TEXT_HALF: dict = {}  # section -> {"photos": [...], "title": "", "text": ""}: h
 SPREAD_3_PLACES = True
 STORE_KEY = "album-marks-r1"  # change every review round, so old marks don't come back
 
+# ---- Google Photos Starred (★) priority & video analysis (Phase 2) -----------------------------------------
+GP_STARRED: set[int] = set()  # optional manual additions to Google Photos Starred (★) photo/video numbers
+PROTECT_GP_STARRED = True  # protect Google Photos Starred (★) photos from automatic space cuts in build_plan.py
+VIDEO_ANALYSIS_FILE = "video_analysis/video_report.json"  # auto-loaded from analyze_videos.py when present
+
+
 # ---- print tuning (prepare_originals.py) -------------------------------------------------------------------
 # photo -> extra fixes: "shadows" 0-160 (+ "region" x0,y0,x1,y1), "bright"/"contrast"/"sat" %, "rotate" degrees
 EXTRA_TUNE: dict[int, dict] = {}

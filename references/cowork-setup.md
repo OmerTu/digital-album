@@ -6,7 +6,8 @@ Run once per computer, in the album folder, before stage 4. Fix what fails, usin
    """
    python3 -m pip install -r <skill>/requirements.txt
    """
-   If pip is blocked, try `pip install --user …`. OpenCV is only needed for the QR scan check.
+   If pip is blocked, try `pip install --user …`. OpenCV is used for QR scan verification and video keyframe analysis.
+   For **Phase 2 video audio + multi-frame analysis** (`analyze_videos.py`), `ffmpeg` should be on `PATH` (`brew install ffmpeg` on macOS, `sudo apt-get install ffmpeg` on Linux); optional speech transcription uses `faster-whisper` or `whisper` if installed.
 2. **A headless browser** draws titles, the map labels, full pages and the cover title (Hebrew and bold fonts
    need a real browser):
    """

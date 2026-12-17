@@ -1,9 +1,11 @@
 # Photo locations (for sections and the route map)
 
+> **Phase 2 tip:** When you pull photos via `scripts/gphotos_pull.js` (signed-in date-range intake — see `references/intake.md`), Google Photos' `lcxiM` response **already includes `geo` (`lat`, `lng`, `name`) directly inside `items.json`** for most phone photos! Check `items.json` first and only use the `fDcn4b` query below for stops still missing GPS (or when starting from a public shared-album link).
+
 A shared album link hides GPS, and downloaded files have it stripped. The album **owner** sees locations when
 signed in to Google Photos. Ask the user which way works for them:
 
-## A. The owner's signed-in Google Photos (best)
+## A. The owner's signed-in Google Photos (best for shared-album links or missing stops)
 1. The user opens Google Photos in their Chrome, signed in as the album owner. Note the account number in the
    address (`/u/0/`, `/u/1/` …). Open the same album: `https://photos.google.com/u/<N>/share/<ALBUM_ID>?key=<KEY>`
    (ALBUM_ID and KEY come from the shared link after it redirects).

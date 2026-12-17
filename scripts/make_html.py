@@ -37,6 +37,8 @@ STORE_KEY = "album-marks"
 PRODUCT_HTML = ""
 TRIP_FACTS: list[tuple[str, str]] = []
 COVER_ONLY = False
+COVER_TITLE_HE = COVER_SUB_HE = ""
+INTRO_TITLE_HE = INTRO_TEXT_HE = ""
 OPENING_TITLE_HE = OPENING_TEXT_HE = OPENING_SIGN_HE = ""
 INTRO_TEXT_BOX = True
 TEXT_HALF: dict = {}
@@ -223,6 +225,16 @@ for i, pg in enumerate(PAGES):
 data = {}
 pending_scrops: dict[int, dict[str, Any]] = {}
 applied_acrops: dict[int, dict[str, Any]] = {}
+gp_starred_set: set[int] = set()
+gp_starred_by_map: dict[int, list[str]] = {}
+burst_info_map: dict[int, dict[str, Any]] = {}
+accounts_seen: set[str] = set()
+for p in photos:
+    if p.get("account"):
+        accounts_seen.add(str(p["account"]))
+multi_account = len(accounts_seen) > 1
+cfg_gp_starred = {int(x) for x in (globals().get("GP_STARRED") or set()) if str(x).lstrip("-").isdigit()}
+
 for p in photos:
     _t = effective_tune(p)
     _ac = APPROVED_CROPS_NORM.get(p["n"]) or norm_crop(p.get("approved_crop"))
@@ -247,6 +259,20 @@ for p in photos:
             "oh": oh,
         }
         pending_scrops[p["n"]] = _sc_info
+    _gs = bool(p.get("gp_starred") or (p["n"] in cfg_gp_starred))
+    _gsb = list(p.get("gp_starred_by") or ([] if not _gs else ["google"]))
+    if _gs:
+        gp_starred_set.add(p["n"])
+        gp_starred_by_map[p["n"]] = _gsb
+    _bm = [int(x) for x in (p.get("burst_members") or []) if str(x).lstrip("-").isdigit()]
+    _bid = str(p.get("burst_id") or "")
+    if _bid and len(_bm) >= 2:
+        burst_info_map[p["n"]] = {
+            "bid": _bid,
+            "members": _bm,
+            "xc": bool(p.get("burst_cross_camera")),
+            "best": int(p.get("burst_best") or _bm[0]),
+        }
     data[str(p["n"])] = {
         "n": p["n"], "o": p["album_order"], "k": p["keep"], "sc": bool(p.get("space_cut")),
         "pl": p["place"], "s": p["scene"], "q": p["quality"], "pg": ("cover" if p["page"] == 0 else p["page"] + OFF if p["page"] else p["page"]), "sec": p["sec"],
@@ -254,11 +280,20 @@ for p in photos:
         "fx": p["fix"], "note": p.get("note", ""), "fr": frames.get(p["n"], ""),
         "h": p["n"] in big, "ar": round(p["w"] / p["h"], 3), "mt": mates.get(p["n"], []),
         "u": p.get("url", ""), "su": p.get("share_url", ""),
+        "mp": p.get("mp", 0), "sh": p.get("sharp", 0), "tm": (p.get("local") or "")[11:16],
+        **({"ac": str(p.get("account") or "")} if multi_account and p.get("account") else {}),
+        **({"gs": True, "gsb": _gsb} if _gs else {}),
+        **({"bid": _bid, "bm": _bm, "bxc": bool(p.get("burst_cross_camera"))} if (_bid and len(_bm) >= 2) else {}),
         **({"scrop": _sc_info} if _sc_info else {}),
         **({"acrop": _ac} if _ac else {}),
     }
 
-# Video Gallery collection
+n_gp_starred = sum(1 for p in photos if not p.get("is_video") and p["n"] in gp_starred_set)
+n_gp_starred_kept = sum(1 for p in photos if not p.get("is_video") and p["n"] in gp_starred_set and p["keep"])
+n_burst_clusters = len({v["bid"] for v in burst_info_map.values()})
+n_burst_photos = len(burst_info_map)
+
+# Video Gallery collection (+ optional video_analysis/video_report.json)
 qr_by_video_n: dict[int, dict] = {}
 for _q in QR_CODES:
     _vn = _q.get("video_n")
@@ -272,16 +307,31 @@ if os.path.exists("raw_items.json"):
         _alb, _k = _raw_meta.get("album"), _raw_meta.get("key")
         if _alb and _k:
             for _item in _raw_meta.get("items", []):
-                raw_items_url_map[_item[0]] = f"https://photos.google.com/share/{_alb}/photo/{_item[0]}?key={_k}"
+                if isinstance(_item, list) and _item:
+                    raw_items_url_map[_item[0]] = f"https://photos.google.com/share/{_alb}/photo/{_item[0]}?key={_k}"
+    except Exception:
+        pass
+
+vid_report_map: dict[int, dict[str, Any]] = {}
+_vr_path = globals().get("VIDEO_ANALYSIS_FILE") or "video_analysis/video_report.json"
+if _vr_path and os.path.exists(_vr_path):
+    try:
+        _vr_doc = json.load(open(_vr_path, encoding="utf-8"))
+        for _vv in _vr_doc.get("videos", []):
+            if "n" in _vv:
+                vid_report_map[int(_vv["n"])] = _vv
     except Exception:
         pass
 
 video_list: list[dict[str, Any]] = []
+v_strips: dict[str, str] = {}
+v_best_thumbs: dict[int, str] = {}
 for p in photos:
     _is_vid = bool(p.get("is_video") or (p.get("video_dur_s", 0) > 0) or ("video clip" in (p.get("reason") or "").lower()) or p["n"] in qr_by_video_n)
     if not _is_vid:
         continue
-    _dur_s = float(p.get("video_dur_s", 0.0) or 0.0)
+    _va = vid_report_map.get(p["n"]) or p.get("video_analysis") or {}
+    _dur_s = float(_va.get("duration_s") or p.get("video_dur_s", 0.0) or 0.0)
     _dur_str = f"{int(_dur_s // 60)}:{int(_dur_s % 60):02d}" if _dur_s > 0 else ""
     _qr_match = qr_by_video_n.get(p["n"])
     _in_album = bool(_qr_match or p.get("keep"))
@@ -291,6 +341,19 @@ for p in photos:
         _qr_title = resolve_qr_title(_qr_match) if _qr_match else ""
     _qr_url = VIDEO_LINKS_NORM.get(p["n"]) or (_qr_match.get("url", "") if _qr_match else "")
     _share_url = VIDEO_LINKS_NORM.get(p["n"]) or _qr_url or p.get("share_url") or raw_items_url_map.get(p.get("id")) or p.get("url", "")
+    _v_gs = bool(p["n"] in gp_starred_set or _va.get("gp_starred"))
+    _v_gsb = gp_starred_by_map.get(p["n"]) or list(_va.get("gp_starred_by") or [])
+    _strip_path = str(_va.get("strip_path") or "")
+    _has_strip = bool(_strip_path and os.path.exists(_strip_path))
+    if _has_strip:
+        v_strips[str(p["n"])] = img_b64(_strip_path, 960, 80)
+    _best_fp = str(_va.get("best_frame_path") or "")
+    if _best_fp and os.path.exists(_best_fp):
+        v_best_thumbs[p["n"]] = _best_fp
+    _sug_title = str((_va.get("suggested_title_he") if LANG == "he" else _va.get("suggested_title_en")) or _va.get("suggested_title_he") or "").strip()
+    _atags = list((_va.get("audio_tags_he") if LANG == "he" else _va.get("audio_tags")) or _va.get("audio_tags") or [])
+    _tier = str(_va.get("liveliness_tier") or "")
+    _tier_lbl = str((_va.get("liveliness_label_he") if LANG == "he" else _va.get("liveliness_label_en")) or "")
 
     video_list.append({
         "n": p["n"],
@@ -305,14 +368,23 @@ for p in photos:
         "d": local_date(p["n"]),
         "su": _share_url,
         "u": p.get("url", ""),
-        "sec": p.get("sec", "")
+        "sec": p.get("sec", ""),
+        **({"gs": True, "gsb": _v_gsb} if _v_gs else {}),
+        **({"live": _va.get("liveliness_score"), "tier": _tier, "tier_lbl": _tier_lbl} if _va.get("liveliness_score") is not None else {}),
+        **({"atags": _atags} if _atags else {}),
+        **({"sug_title": _sug_title} if _sug_title else {}),
+        **({"tr": str(_va.get("transcript") or "")} if _va.get("transcript") else {}),
+        **({"strip": True} if _has_strip else {}),
     })
 
 in_album_vids = [v for v in video_list if v["in_album"]]
 out_album_vids = [v for v in video_list if not v["in_album"]]
+n_gp_star_vids = sum(1 for v in video_list if v.get("gs"))
+n_analyzed_vids = sum(1 for v in video_list if v.get("live") is not None)
+n_lively_vids = sum(1 for v in video_list if v.get("tier") in ("top", "lively"))
 imgs = {
     str(p["n"]): img_b64(
-        f"thumbs/{p['n']:03d}.jpg",
+        v_best_thumbs.get(p["n"]) or f"thumbs/{p['n']:03d}.jpg",
         600 if p["n"] in big else 360,
         crop_box=applied_acrops[p["n"]]["box"] if p["n"] in applied_acrops else None,
     )
@@ -432,6 +504,28 @@ def tile(n: int, x: float, y: float, w: float, h: float, total_w: float = PW) ->
                 "<button type='button' class='ph-act-btn mk-q' title='סמן בסימן שאלה (?)'>?</button>"
                 "<button type='button' class='ph-act-btn mk-z' title='הגדל תמונה (איכות גבוהה) 🔍'>🔍</button>"
                 "</span><span class='q-badge' style='display:none'>?</span>")
+    gp_badge = ""
+    if n in gp_starred_set and tag:
+        gsb = gp_starred_by_map.get(n) or []
+        star_sym = "★★" if len(gsb) >= 2 else "★"
+        star_pos = " tl" if "class='tl'" in tag else ""
+        star_tip = escape(
+            (f"מועדף ב-Google Photos ({', '.join(gsb)})" if LANG == "he" else f"Google Photos Starred ({', '.join(gsb)})")
+            if gsb else ("מועדף ב-Google Photos" if LANG == "he" else "Google Photos Starred")
+        )
+        gp_badge = f"<span class='gp-star-badge{star_pos}' title='{star_tip}'>{star_sym}</span>"
+    burst_chip = ""
+    if n in burst_info_map and tag:
+        bi = burst_info_map[n]
+        n_alts = len(bi["members"]) - 1
+        b_lbl = (f"⧉ +{n_alts}" if n_alts > 0 else "⧉")
+        xc_note = (" (מצלמות שונות)" if LANG == "he" else " (cross-camera)") if bi.get("xc") else ""
+        b_tip = escape(
+            f"רצף של {len(bi['members'])} צילומים{xc_note} — לחץ להחלפה בקליק"
+            if LANG == "he"
+            else f"Burst of {len(bi['members'])} shots{xc_note} — click to switch in 1 click"
+        )
+        burst_chip = f"<button type='button' class='burst-chip' data-n='{n}' title='{b_tip}'>{b_lbl}</button>"
     crop_chip = ""
     if n in pending_scrops and tag:
         chip_pos = " tr" if "class='tl'" in tag else ""
@@ -439,7 +533,7 @@ def tile(n: int, x: float, y: float, w: float, h: float, total_w: float = PW) ->
         chip_tip = escape(pending_scrops[n].get("reason") or ("לחץ להשוואת לפני/אחרי ולאישור חיתוך" if LANG == "he" else "Click to compare Before/After and approve crop"))
         crop_chip = f"<button type='button' class='crop-chip{chip_pos}' data-n='{n}' title='{chip_tip}'>{chip_lbl}</button>"
     return (f"<div class='ph' data-n='{n}' style='left:{pct(x, total_w)};top:{pct(y, PH_CM)};"
-            f"width:{pct(w, total_w)};height:{pct(h, PH_CM)}'>{tag}{crop_chip}{acts}</div>")
+            f"width:{pct(w, total_w)};height:{pct(h, PH_CM)}'>{tag}{gp_badge}{crop_chip}{burst_chip}{acts}</div>")
 
 
 def pcol(page: str, no) -> str:
@@ -673,25 +767,31 @@ facts_html = (f"<div class='card facts' dir='{'rtl' if LANG == 'he' else 'ltr'}'
 
 if LANG == "he":
     vid_h2 = f"גלריית סרטונים — כל {len(video_list)} הסרטונים מהטיול"
-    vid_sub = "כל הסרטונים שצולמו בטיול: אלו ששולבו באלבום (עם קוד QR) ואלו שמחוץ לאלבום. לחצו על סרטון לצפייה, הגדירו כותרת קצרה שתופיע ליד קוד ה-QR, או סמנו בכוכב (★) / בסימן שאלה (?)."
+    vid_sub = "כל הסרטונים שצולמו בטיול: אלו ששולבו באלבום (עם קוד QR) ואלו שמחוץ לאלבום. לחצו על סרטון לצפייה בסטוריבורד, הגדירו או אשרו בקליק כותרת מוצעת ליד ה-QR, או סמנו בכוכב (★) / בסימן שאלה (?)."
     vf_all = f"כל הסרטונים ({len(video_list)})"
     vf_in = f"באלבום (קוד QR) ({len(in_album_vids)})"
     vf_out = f"מחוץ לאלבום ({len(out_album_vids)})"
-    vf_star = "★ מועדפים"
+    vf_lively = f"🔥 הכי חיים ({n_lively_vids})"
+    vf_gp_star = f"★ מועדפי גוגל ({n_gp_star_vids})"
+    vf_star = "★ שסימנתי" if n_gp_star_vids else "★ מועדפים"
     vf_q = "? שאלות"
     vf_marked = "הסימונים שלי"
-    vf_search = "חיפוש סרטון לפי #, מקום או תיאור"
+    vf_search = "חיפוש סרטון (#, מקום, תמלול, כותרת)"
+    vsort_lbl = "מיון: הכי חיים 🔥"
     jump_vids = "גלריית סרטונים 🎬 ↓"
 else:
     vid_h2 = f"Videos Gallery — All {len(video_list)} trip videos"
-    vid_sub = "All videos taken on the trip: those featured in the album with QR codes and those outside the album. Click to watch, set a short title to print next to the QR code, or mark with ★ / ?."
+    vid_sub = "All videos taken on the trip: featured with QR codes or outside the album. Click to inspect the multi-frame storyboard & audio score, apply a suggested QR title in 1 click, or mark with ★ / ?."
     vf_all = f"All videos ({len(video_list)})"
     vf_in = f"In album (QR) ({len(in_album_vids)})"
     vf_out = f"Outside album ({len(out_album_vids)})"
-    vf_star = "★ Starred"
+    vf_lively = f"🔥 Lively picks ({n_lively_vids})"
+    vf_gp_star = f"★ GP Starred ({n_gp_star_vids})"
+    vf_star = "★ My stars" if n_gp_star_vids else "★ Starred"
     vf_q = "? Questions"
     vf_marked = "My marks"
-    vf_search = "Search videos by #, place, or description"
+    vf_search = "Search video (#, place, transcript, title)"
+    vsort_lbl = "Sort: Liveliness 🔥"
     jump_vids = "Videos index 🎬 ↓"
 
 video_section_html = f"""
@@ -702,9 +802,12 @@ video_section_html = f"""
     <button class="vf on" data-vf="all">{vf_all}</button>
     <button class="vf" data-vf="in_album">{vf_in}</button>
     <button class="vf" data-vf="not_in_album">{vf_out}</button>
+    {f'<button class="vf" data-vf="lively">{vf_lively}</button>' if n_lively_vids else ''}
+    {f'<button class="vf" data-vf="gp_star">{vf_gp_star}</button>' if n_gp_star_vids else ''}
     <button class="vf" data-vf="star">{vf_star}</button>
     <button class="vf" data-vf="question">{vf_q}</button>
     <button class="vf" data-vf="marked">{vf_marked}</button>
+    {f'<button type="button" id="vsort" class="vsort on" data-sort="liveliness">{vsort_lbl}</button>' if n_analyzed_vids else ''}
     <input type="search" id="vq" placeholder="{escape(vf_search)}">
   </div>
   <div class="vgrid" id="vgrid"></div>
@@ -714,25 +817,34 @@ video_section_html = f"""
 videolb_html = f"""
 <!-- Fullscreen / Modal Video Viewer -->
 <div class="videolb" id="videolb">
-  <div class="videolb-card">
+  <div class="videolb-card" dir="{'rtl' if LANG == 'he' else 'ltr'}">
     <button type="button" class="videolb-close" id="videolb-close" title="סגור (Esc)">✕</button>
-    <div class="videolb-preview">
+    <div class="videolb-preview" id="videolb-preview">
       <img id="videolb-img" src="" alt="Video thumbnail">
       <div class="videolb-play-badge" id="videolb-play-badge">▶</div>
       <span class="videolb-dur-pill" id="videolb-dur-pill"></span>
+    </div>
+    <div class="videolb-strip-wrap" id="videolb-strip-wrap" style="display:none">
+      <div class="videolb-strip-lbl">{'סטוריבורד (6 פריימים + גל שמע):' if LANG == 'he' else 'Multi-frame storyboard (6 frames + audio waveform):'}</div>
+      <img id="videolb-strip" class="videolb-strip" src="" alt="Video multi-frame storyboard">
     </div>
     <div class="videolb-meta">
       <div class="videolb-title-row">
         <span class="videolb-num" id="videolb-num">#---</span>
         <span class="videolb-status" id="videolb-status"></span>
+        <span class="videolb-gpstar" id="videolb-gpstar" style="display:none"></span>
+        <span class="videolb-live-pill" id="videolb-live-pill" style="display:none"></span>
       </div>
       <div class="videolb-place" id="videolb-place"></div>
       <div class="videolb-scene" id="videolb-scene"></div>
       <div class="videolb-details" id="videolb-details"></div>
+      <div class="videolb-tags" id="videolb-tags" style="display:none"></div>
+      <div class="videolb-transcript" id="videolb-transcript" style="display:none"></div>
     </div>
     <div class="videolb-title-edit">
       <label for="videolb-qr-title">{'כותרת שתופיע ליד קוד ה-QR:' if LANG == 'he' else 'Title to appear next to QR code:'}</label>
       <input type="text" id="videolb-qr-title" dir="auto" placeholder="{'הקלד כותרת קצרה לסרטון (ליד ה-QR)...' if LANG == 'he' else 'Enter a short title to print next to the QR...'}">
+      <button type="button" class="vc-sug-chip" id="videolb-sug-chip" style="display:none"></button>
     </div>
     <div class="videolb-actions">
       <a class="videolb-open-btn" id="videolb-open-btn" target="_blank" rel="noopener noreferrer">
@@ -752,26 +864,43 @@ if LANG == "he":
     guide_note = """<div class="note" dir="rtl" style="text-align:right"><b>איך לסמן ולערוך באלבום:</b>
 <ul style="margin:6px 0 0;padding-inline-start:20px;line-height:1.6">
 <li><b>כפתורי פעולה במעבר עכבר:</b> העבירו את העכבר מעל כל תמונה (בדפי האלבום או באינדקס) כדי לחשוף את כפתורי ההחלפה (<b>✕</b>), סימן השאלה (<b>?</b>), הכוכב (<b>★</b>) וההגדלה (<b>🔍</b>).</li>
+<li><b>מועדפי Google Photos (★):</b> תמונות וסרטונים שסימנתם בכוכב ב-Google Photos מסומנים בתג זהב <b>★</b>, מקבלים עדיפות והגנה מחיתוך מקום, וניתנים לסינון ישיר באינדקס.</li>
+<li><b>חלופות מרצף צילומים בקליק (⧉):</b> על תמונות שיש להן צילומים דומים מאותו רגע (גם משני טלפונים שונים) מופיע כפתור <b>⧉ +N</b> — לחצו עליו כדי להשוות את כל הצילומים ברצף ולהחליף בקליק אחד.</li>
 <li><b>החלפה / הסרה / סימן שאלה:</b> לחצו על <b>✕</b> להחלפה או הסרה, על <b>?</b> לסימון התלבטות, או על התמונה עצמה להחלפת מקומות (Swap) ולהשוואת לפני/אחרי.</li>
-<li><b>סימון תמונות מועמדות בכוכב (★):</b> באינדקס התמונות המלא בתחתית, רחפו על תמונה מחוץ לאלבום ולחצו על <b>★</b> כדי לסמן מועדפות.</li>
 <li><b>הגדלה באיכות מקסימלית (🔍):</b> לחצו על <b>🔍</b> לצפייה במסך מלא באיכות גבוהה ישירות מ-Google Photos (דפדוף עם החצים או Esc).</li>
 <li><b>הצעות חיתוך אופציונליות (✂):</b> על תמונות שחיתוך יכול לשפר משמעותית תופיע תווית <b>✂ הצעת חיתוך</b> (לא מופעלת אוטומטית). לחצו עליה להשוואת לפני/אחרי ובחרו אם לאשר או להשאיר מקורי.</li>
-<li><b>כותרות לסרטונים (ליד קוד ה-QR):</b> בגלריית הסרטונים למטה (או בלחיצה על קוד QR בדף), הקלידו כותרת קצרה לכל סרטון — היא מתעדכנת מיד ליד ה-QR ומתווספת להעתקת הסימונים.</li>
+<li><b>סרטונים חכמים וכותרות QR:</b> בגלריית הסרטונים למטה תוכלו למיין לפי <b>הכי חיים 🔥</b> (ניתוח פריימים + שמע), לראות סטוריבורד של 6 פריימים, ולאשר בקליק כותרת עברית מוצעת ליד קוד ה-QR.</li>
 </ul>
 התמונות מוצגות כברירת מחדל בגרסה המשופרת (<b>After tuning</b>; ניתן להשוות עם <b>Before</b> בסרגל). כל הסימונים והכותרות נשמרים בדפדפן! בסיום, לחצו על <b>Copy my marks</b> בתחתית המסך והדביקו לכאן בהודעה.
 </div>"""
 else:
     guide_note = """<div class="note"><b>How to review and mark the album:</b>
 <ul style="margin:6px 0 0;padding-inline-start:20px;line-height:1.6">
-<li><b>Hover-only controls:</b> Hover over any photo (on spread pages or in the Photo Index) to reveal the Replace (<b>✕</b>), Question (<b>?</b>), Star (<b>★</b>), and Zoom (<b>🔍</b>) buttons.</li>
-<li><b>Replace / remove / question / swap:</b> Click <b>✕</b> to replace or remove, <b>?</b> to flag a question, or click the photo to open Before/After comparison and swap places on the page.</li>
-<li><b>Star candidate photos (★):</b> In the Photo Index at the bottom, hover any photo outside the album and click <b>★</b> to bookmark favorites.</li>
-<li><b>Enlarge high-res (🔍):</b> Click <b>🔍</b> to open the fullscreen high-resolution viewer from Google Photos (navigate with arrow keys or Esc).</li>
+<li><b>Hover-only controls:</b> Hover over any photo (on spread pages or in the Photo Index) to reveal Replace (<b>✕</b>), Question (<b>?</b>), Star (<b>★</b>), and Zoom (<b>🔍</b>) buttons.</li>
+<li><b>Google Photos Starred (★):</b> Items starred in Google Photos show a gold <b>★</b> badge, are prioritized &amp; protected from space cuts, and have their own filter in both indexes.</li>
+<li><b>1-Click Burst Alternatives (⧉):</b> Photos grouped from a rapid or cross-camera burst show a <b>⧉ +N</b> pill — click it to compare all shots side-by-side and swap in 1 click.</li>
+<li><b>Replace / remove / question / swap:</b> Click <b>✕</b> to replace or remove, <b>?</b> to flag a question, or click the photo to compare Before/After and swap places on the page.</li>
+<li><b>Enlarge high-res (🔍):</b> Click <b>🔍</b> to open the fullscreen high-resolution viewer from Google Photos (arrow keys / Esc).</li>
 <li><b>Optional suggested crops (✂):</b> Photos where a tighter crop would significantly improve framing show a <b>✂ Suggested crop</b> chip (never auto-applied). Click it to compare Before vs After and approve or keep original.</li>
-<li><b>Video QR titles:</b> In the Videos Gallery below (or by clicking any QR code on a page), type a short title for each video — it previews live next to the QR code and exports with your marks.</li>
+<li><b>Video liveliness &amp; QR titles:</b> In the Videos Gallery below, sort by <b>Liveliness 🔥</b> (multi-frame + audio analysis), preview 6-frame storyboards, and click a suggested title chip to fill the QR label live.</li>
 </ul>
 Photos are shown in their enhanced (<b>After tuning</b>) view by default (toggle <b>Show: After tuning</b> to compare with Before). All marks &amp; titles are saved in your browser — click <b>Copy my marks</b> at the bottom and paste the list in chat.
 </div>"""
+
+n_gp_starred_idx = sum(1 for p in photos if p["n"] in gp_starred_set)
+gp_star_kpi_html = (
+    f'<div class="card kpi gpstar"><b>★ {n_gp_starred}</b><span>{"מועדפי Google Photos" if LANG == "he" else "Google Photos starred"} · {n_gp_starred_kept} {"באלבום" if LANG == "he" else "kept"}</span></div>'
+    if n_gp_starred else ""
+)
+idx_gp_star_btn = (
+    f'<button class="f" data-f="gp_star">★ {"מועדפי גוגל" if LANG == "he" else "GP Starred"} ({n_gp_starred_idx})</button>'
+    if n_gp_starred_idx else ""
+)
+idx_burst_btn = (
+    f'<button class="f" data-f="burst">⧉ {"רצפי צילום" if LANG == "he" else "Bursts"} ({n_burst_clusters})</button>'
+    if n_burst_clusters else ""
+)
+idx_my_star_lbl = ("★ שסימנתי" if LANG == "he" else "★ My stars") if n_gp_starred_idx else "★ Starred"
 
 html = f"""<!doctype html>
 <html lang="{LANG}">
@@ -798,6 +927,7 @@ html = f"""<!doctype html>
 <div class="kpis">
   <div class="card kpi"><b>{len(photos)}</b><span>Candidates, numbered 1–{len(photos)} by camera time</span></div>
   <div class="card kpi keep"><b>{len(keep)}</b><span>Kept in the album</span></div>
+  {gp_star_kpi_html}
   <div class="card kpi out"><b>{len(out) - len(space)}</b><span>Left out for quality / duplicates</span></div>
   <div class="card kpi cut"><b>{len(space)}</b><span>Good but cut to fit the page limit — easy to add back</span></div>
   <div class="card kpi"><b>{n_pages}</b><span>Pages · {n_hero} full-page + {n_spread} double-page spreads + route map</span></div>
@@ -860,11 +990,13 @@ html = f"""<!doctype html>
 <div class="toolbar">
   <button class="f on" data-f="all">All {len(photos)}</button>
   <button class="f" data-f="keep">Kept {len(keep)}</button>
+  {idx_gp_star_btn}
+  {idx_burst_btn}
   <button class="f" data-f="out">Out {len(out) - len(space)}</button>
   <button class="f" data-f="cut">Cut for space {len(space)}</button>
   <button class="f" data-f="hero">Full page / spread</button>
   {f'<button class="f" data-f="crop">✂ {"הצעות חיתוך" if LANG == "he" else "Suggested crops"} ({n_scrops})</button>' if n_scrops else ''}
-  <button class="f" data-f="star">★ Starred</button>
+  <button class="f" data-f="star">{idx_my_star_lbl}</button>
   <button class="f" data-f="question">? Questions</button>
   <button class="f" data-f="marked">My marks</button>
   <input type="search" id="q" placeholder="Photo # or word">
@@ -901,6 +1033,25 @@ html = f"""<!doctype html>
 </div>
 
 {videolb_html}
+
+<!-- 1-Click Burst Alternatives Switcher Modal -->
+<div class="burstlb" id="burstlb">
+  <div class="burstlb-card" dir="{'rtl' if LANG == 'he' else 'ltr'}">
+    <div class="burstlb-head">
+      <div>
+        <div class="burstlb-title" id="burstlb-title"></div>
+        <div class="burstlb-sub muted" id="burstlb-sub"></div>
+      </div>
+      <button type="button" class="burstlb-close" id="burstlb-close" title="Close (Esc)">✕</button>
+    </div>
+    <div class="burstlb-grid" id="burstlb-grid"></div>
+    <div class="burstlb-foot">
+      <button type="button" class="burstlb-revert" id="burstlb-revert" style="display:none">{'↩ חזור לתמונה המקורית' if LANG == 'he' else '↩ Revert to original'}</button>
+      <span class="muted burstlb-hint">{'בחירה בחלופה מעדכנת מיד את התצוגה בדף ומתווספת ל-Copy my marks' if LANG == 'he' else 'Picking an alternative updates the page preview live and exports via Copy my marks'}</span>
+      <button type="button" class="burstlb-done" id="burstlb-done">{'סגור' if LANG == 'he' else 'Done'}</button>
+    </div>
+  </div>
+</div>
 
 <!-- Optional Suggested Crop Before / After Modal -->
 <div class="croplb" id="croplb">
@@ -951,6 +1102,7 @@ const STORE_KEY = {json.dumps(STORE_KEY)};
 const D = {json.dumps(data, ensure_ascii=False)};
 const I = {json.dumps(imgs)};
 const CROP_IMGS = {json.dumps(crop_imgs)};
+const V_STRIPS = {json.dumps(v_strips)};
 const S = {json.dumps(SEC, ensure_ascii=False)};
 const V = {json.dumps(video_list, ensure_ascii=False)};
 {JS}
@@ -960,3 +1112,4 @@ const V = {json.dumps(video_list, ensure_ascii=False)};
 """
 open(OUTPUT_HTML, "w").write(html)
 print("ok", round(len(html) / 1e6, 1), "MB")
+

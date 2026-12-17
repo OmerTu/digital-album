@@ -44,6 +44,7 @@ def main() -> None:
     if newest is None:
         sys.exit("No marks found — ask for the 'Copy my marks' text instead.")
     rep = {int(n): int(m["with"]) for n, m in newest.items() if not m.get("is_qr") and m.get("kind") == "replace" and m.get("with")}
+    burst_switches = {int(n): int(m["with"]) for n, m in newest.items() if not m.get("is_qr") and m.get("kind") == "replace" and m.get("with") and m.get("burst_id")}
     rem = [int(n) for n, m in newest.items() if not m.get("is_qr") and m.get("kind") == "replace" and not m.get("with")]
     swaps = [(int(n), int(m["with"])) for n, m in newest.items() if not m.get("is_qr") and m.get("kind") == "swap"]
     add = [int(n) for n, m in newest.items() if not m.get("is_qr") and m.get("kind") == "add"]
@@ -58,7 +59,8 @@ def main() -> None:
     print(
         f"{len(newest)} marks\n"
         f"REPLACE = {rep}\n"
-        f"REMOVE (no replacement) = {rem}\n"
+        + (f"BURST_SWITCHES (subset of REPLACE) = {burst_switches}\n" if burst_switches else "")
+        + f"REMOVE (no replacement) = {rem}\n"
         f"SWAPS = {swaps}\n"
         f"ADD_BACK = {add}\n"
         f"STARRED = {starred}\n"

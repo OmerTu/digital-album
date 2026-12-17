@@ -1,5 +1,6 @@
 const src = n => 'data:image/jpeg;base64,' + I[n];
 const cropSrc = n => (typeof CROP_IMGS !== 'undefined' && CROP_IMGS[n]) ? ('data:image/jpeg;base64,' + CROP_IMGS[n]) : src(n);
+const vStripSrc = n => (typeof V_STRIPS !== 'undefined' && V_STRIPS[n]) ? ('data:image/jpeg;base64,' + V_STRIPS[n]) : '';
 const filt = t => `brightness(${1 + t.bright / 100}) contrast(${1 + t.contrast / 100}) saturate(${1 + t.sat / 100})`;
 const escAttr = s => String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const hasOwn = (obj, k) => !!obj && Object.prototype.hasOwnProperty.call(obj, k);
@@ -17,6 +18,82 @@ function cleanupMark(n) {
     delete M[n];
   }
 }
+
+function gpStarSym(gsb) {
+  return (Array.isArray(gsb) && gsb.length >= 2) ? '★★' : '★';
+}
+
+function gpStarTooltip(gsb) {
+  const who = Array.isArray(gsb) && gsb.length ? ` (${gsb.join(', ')})` : '';
+  return isHebrew ? `מועדף ב-Google Photos${who}` : `Google Photos Starred${who}`;
+}
+
+function getBurstAnchor(n) {
+  n = String(n);
+  const p = D[n];
+  if (!p || !Array.isArray(p.bm) || p.bm.length < 2) return null;
+  // Prefer the kept photo in the burst as the anchor for 1-click replacement
+  const keptMember = p.bm.find(id => D[String(id)] && D[String(id)].k);
+  return keptMember !== undefined ? String(keptMember) : n;
+}
+
+function getBurstPicked(anchorN) {
+  anchorN = String(anchorN);
+  const p = D[anchorN];
+  const m = M[anchorN];
+  if (p && m && m.kind === 'replace' && m.with && Array.isArray(p.bm) && p.bm.some(x => String(x) === String(m.with))) {
+    return String(m.with);
+  }
+  return anchorN;
+}
+
+function burstChipLabel(n) {
+  const p = D[String(n)];
+  if (!p || !Array.isArray(p.bm) || p.bm.length < 2) return '';
+  const anchor = getBurstAnchor(n);
+  const picked = getBurstPicked(anchor);
+  if (p.k && picked !== String(n)) {
+    return `⧉ → #${picked}`;
+  }
+  return `⧉ +${p.bm.length - 1}`;
+}
+
+function pickBurstAlt(anchorN, altN) {
+  anchorN = String(anchorN);
+  altN = String(altN);
+  const p = D[anchorN];
+  if (!p) return;
+  if (!p.k) {
+    // Burst has no kept photo yet: toggle "add" on the selected shot
+    toggle(altN, 'add');
+    return;
+  }
+  if (altN === anchorN) {
+    if (M[anchorN] && M[anchorN].kind === 'replace') {
+      M[anchorN].kind = '';
+      M[anchorN].with = '';
+      delete M[anchorN].burst_id;
+      cleanupMark(anchorN);
+    }
+  } else {
+    M[anchorN] = {
+      ...(M[anchorN] || {}),
+      kind: 'replace',
+      with: altN,
+      burst_id: p.bid || '',
+      note: (M[anchorN] && M[anchorN].note) || '',
+    };
+  }
+  save();
+}
+
+function liveTierIcon(tier) {
+  if (tier === 'top') return '🔥';
+  if (tier === 'lively') return '✨';
+  if (tier === 'calm') return '🌿';
+  return '🔇';
+}
+
 
 function getCropDecision(n) {
   n = String(n);
@@ -138,7 +215,10 @@ document.querySelectorAll('.ph').forEach(el => {
   el.style.backgroundImage = `url(${src(n)})`;
   el.style.setProperty('--f', filt(D[n].t));
   el.onclick = e => {
-    if (e.target.closest('.crop-chip')) {
+    if (e.target.closest('.burst-chip')) {
+      e.stopPropagation();
+      openBurstModal(n);
+    } else if (e.target.closest('.crop-chip')) {
       e.stopPropagation();
       openCropModal(n);
     } else if (e.target.closest('.mk')) {
@@ -169,6 +249,15 @@ Object.values(D).sort((a, b) => a.o - b.o).forEach(p => {
 
   const starBtn = !p.k ? `<button type="button" class="pc-btn star" title="${isHebrew ? 'סמן בכוכב (★)' : 'Star photo (★)'}">★</button>` : '';
   const zoomBtn = `<button type="button" class="pc-btn zoom" title="${isHebrew ? 'הגדל תמונה (איכות גבוהה) 🔍' : 'Enlarge photo (high-res) 🔍'}">🔍</button>`;
+  const gpBadge = p.gs
+    ? `<span class="gp-star-badge" title="${escAttr(gpStarTooltip(p.gsb))}">${gpStarSym(p.gsb)}</span>`
+    : '';
+  const gpTextBadge = p.gs
+    ? ` <span class="st gpstar" title="${escAttr(gpStarTooltip(p.gsb))}">${gpStarSym(p.gsb)} GP</span>`
+    : '';
+  const burstChip = (Array.isArray(p.bm) && p.bm.length >= 2)
+    ? `<button type="button" class="burst-chip" data-n="${p.n}" title="${escAttr(isHebrew ? `רצף של ${p.bm.length} צילומים — לחץ להחלפה בקליק` : `Burst of ${p.bm.length} shots — click to switch in 1 click`)}">${burstChipLabel(p.n)}</button>`
+    : '';
   const cropChip = p.scrop
     ? `<button type="button" class="crop-chip" data-n="${p.n}" title="${escAttr(p.scrop.reason || (isHebrew ? 'לחץ להשוואת לפני/אחרי ולאישור חיתוך' : 'Click to compare Before/After and approve crop'))}">${cropChipLabel(getCropDecision(p.n))}</button>`
     : '';
@@ -176,20 +265,25 @@ Object.values(D).sort((a, b) => a.o - b.o).forEach(p => {
   c.innerHTML = `
     <div class="img" style="background-image:url(${src(p.n)})">
       <i>${p.n}</i>
+      ${gpBadge}
       ${cropChip}
+      ${burstChip}
       <div class="pc-acts">${starBtn}${zoomBtn}</div>
     </div>
     <div class="body">
-      ${st} <span class="st m mkl"></span>
+      ${st}${gpTextBadge} <span class="st m mkl"></span>
       <div><b>${p.pl}</b></div>
       <div>${p.s}</div>
       ${p.k ? '' : `<div class="muted">Why: ${p.r}</div>`}
-      <div class="muted">${p.d}</div>
+      <div class="muted">${p.d}${p.ac ? ' · ' + escAttr(p.ac) : ''}</div>
     </div>`;
 
   c.querySelector('.img').style.setProperty('--f', filt(p.t));
   c.querySelector('.img').onclick = e => {
-    if (e.target.closest('.crop-chip')) {
+    if (e.target.closest('.burst-chip')) {
+      e.stopPropagation();
+      openBurstModal(p.n);
+    } else if (e.target.closest('.crop-chip')) {
       e.stopPropagation();
       openCropModal(p.n);
     } else if (e.target.closest('.pc-btn.star')) {
@@ -210,6 +304,7 @@ function toggle(n, kind) {
   if (M[n] && M[n].kind === kind) {
     M[n].kind = '';
     M[n].with = '';
+    delete M[n].burst_id;
     cleanupMark(n);
   } else {
     M[n] = { ...(M[n] || {}), kind, note: (M[n] && M[n].note) || '', with: (M[n] && M[n].with) || '' };
@@ -222,24 +317,48 @@ function refreshMarks() {
     const n = el.dataset.n;
     const p = D[n];
     const m = M[n];
-    const isRep = m && m.kind === 'replace';
-    const isSwap = m && m.kind === 'swap';
-    const isQ = m && m.kind === 'question';
+    const isRep = !!(m && m.kind === 'replace');
+    const isSwap = !!(m && m.kind === 'swap');
+    const isQ = !!(m && m.kind === 'question');
     const cdec = getCropDecision(n);
     el.classList.toggle('marked', isRep || isSwap);
     el.classList.toggle('marked-q', isQ);
     const qb = el.querySelector('.q-badge');
     if (qb) qb.style.display = isQ ? 'flex' : 'none';
     el.dataset.with = m && m.with ? (m.kind === 'swap' ? ` ↔ #${m.with}` : ` ← #${m.with}`) : '';
-    if (p && p.scrop) {
+
+    // Live-preview 1-click burst alternative right on the album spread tile
+    const hasBurst = !!(p && Array.isArray(p.bm) && p.bm.length >= 2);
+    const burstPicked = hasBurst ? getBurstPicked(n) : String(n);
+    const burstSwitched = hasBurst && burstPicked !== String(n) && !!D[burstPicked];
+    if (burstSwitched) {
+      el.classList.remove('crop-approved');
+      el.style.backgroundImage = `url(${src(burstPicked)})`;
+      el.style.setProperty('--f', filt(D[burstPicked].t));
+    } else if (p && p.scrop) {
       const approved = cdec === 'approve';
       el.classList.toggle('crop-approved', approved);
       el.style.backgroundImage = `url(${approved ? cropSrc(n) : src(n)})`;
+      el.style.setProperty('--f', filt(p.t));
+    } else if (p) {
+      el.style.backgroundImage = `url(${src(n)})`;
+      el.style.setProperty('--f', filt(p.t));
+    }
+
+    if (p && p.scrop) {
+      const approved = cdec === 'approve';
       const chip = el.querySelector('.crop-chip');
       if (chip) {
         chip.classList.toggle('approved', approved);
         chip.classList.toggle('declined', cdec === 'decline');
         chip.textContent = cropChipLabel(cdec);
+      }
+    }
+    if (hasBurst) {
+      const bchip = el.querySelector('.burst-chip');
+      if (bchip) {
+        bchip.classList.toggle('switched', burstSwitched);
+        bchip.textContent = burstChipLabel(n);
       }
     }
   });
@@ -248,11 +367,11 @@ function refreshMarks() {
     const n = c.dataset.n;
     const p = D[n];
     const m = M[n];
-    const isRep = m && m.kind === 'replace';
-    const isSwap = m && m.kind === 'swap';
-    const isAdd = m && m.kind === 'add';
-    const isStar = m && m.kind === 'star';
-    const isQ = m && m.kind === 'question';
+    const isRep = !!(m && m.kind === 'replace');
+    const isSwap = !!(m && m.kind === 'swap');
+    const isAdd = !!(m && m.kind === 'add');
+    const isStar = !!(m && m.kind === 'star');
+    const isQ = !!(m && m.kind === 'question');
     const cdec = getCropDecision(n);
 
     c.classList.toggle('marked', isRep || isSwap || isAdd);
@@ -268,6 +387,15 @@ function refreshMarks() {
         chip.classList.toggle('approved', approved);
         chip.classList.toggle('declined', cdec === 'decline');
         chip.textContent = cropChipLabel(cdec);
+      }
+    }
+    if (p && Array.isArray(p.bm) && p.bm.length >= 2) {
+      const bchip = c.querySelector('.burst-chip');
+      if (bchip) {
+        const anchor = getBurstAnchor(n);
+        const picked = getBurstPicked(anchor);
+        bchip.classList.toggle('switched', !!(p.k && picked !== String(n)));
+        bchip.textContent = burstChipLabel(n);
       }
     }
 
@@ -304,6 +432,11 @@ function refreshMarks() {
       const inp = c.querySelector('.vc-qr-title');
       if (inp && document.activeElement !== inp && inp.value !== curTitle) {
         inp.value = curTitle;
+      }
+
+      const sugChip = c.querySelector('.vc-sug-chip');
+      if (sugChip && v && v.sug_title) {
+        sugChip.style.display = (curTitle.trim() === v.sug_title.trim()) ? 'none' : 'inline-flex';
       }
 
       const stTitle = c.querySelector('.vc-status-title');
@@ -356,6 +489,7 @@ function refreshMarks() {
   if (typeof applyVideoFilters === 'function') applyVideoFilters();
   if (currentZoomN) updateZoomActions(currentZoomN);
   if (typeof updateCropModalState === 'function' && currentCropN) updateCropModalState(currentCropN);
+  if (typeof renderBurstModal === 'function' && currentBurstAnchor) renderBurstModal(currentBurstAnchor);
   if (typeof updateVideoModalMarks === 'function' && currentVidN) updateVideoModalMarks(currentVidN);
 }
 
@@ -388,7 +522,8 @@ function marksText() {
     photoEntries.sort((a, b) => ((D[a[0]] && D[a[0]].o) || 0) - ((D[b[0]] && D[b[0]].o) || 0)).forEach(([n, m]) => {
       const p = D[n] || {};
       if (m.kind === 'replace') {
-        lines.push((m.with ? `Replace #${n} (page ${p.pg || '–'}) with #${m.with}` : `Remove #${n} (page ${p.pg || '–'}), no replacement yet`) + (m.note ? ` — ${m.note}` : ''));
+        const bTag = m.burst_id ? ` [burst ${m.burst_id}]` : '';
+        lines.push((m.with ? `Replace #${n} (page ${p.pg || '–'}) with #${m.with}${bTag}` : `Remove #${n} (page ${p.pg || '–'}), no replacement yet`) + (m.note ? ` — ${m.note}` : ''));
       } else if (m.kind === 'swap') {
         lines.push(`Swap #${n} and #${m.with} (page ${p.pg || '–'})${m.note ? ` — ${m.note}` : ''}`);
       } else if (m.kind === 'add') {
@@ -481,6 +616,10 @@ const lb = document.getElementById('lb');
 function show(n) {
   n = String(n); const p = D[n]; const m = M[n];
   const status = p.k ? `<b style="color:var(--keep)">Kept</b> · page ${p.pg}${p.h ? ' (full page / spread)' : ''}` : (p.sc ? `<b style="color:var(--cut)">Cut for space</b>` : `<b style="color:var(--out)">Left out</b>`);
+  const gpLine = p.gs ? ` · <span class="st gpstar">${gpStarSym(p.gsb)} ${escAttr(gpStarTooltip(p.gsb))}</span>` : '';
+  const hasBurst = Array.isArray(p.bm) && p.bm.length >= 2;
+  const burstAnchor = hasBurst ? getBurstAnchor(n) : null;
+  const burstPicked = burstAnchor ? getBurstPicked(burstAnchor) : null;
 
   let actHtml = '';
   if (p.k) {
@@ -499,25 +638,35 @@ function show(n) {
     `;
   }
 
+  const burstBtnHtml = hasBurst
+    ? `<button type="button" id="bburst" style="background:#0f766e;color:#fff">⧉ ${isHebrew ? `חלופות רצף (${p.bm.length})` : `Burst alternatives (${p.bm.length})`}</button>`
+    : '';
+  const burstPickHtml = hasBurst
+    ? `<div class="pick burst-pick"><b>⧉ ${isHebrew ? `רצף צילומים (${p.bm.length} תמונות${p.bxc ? ' · מצלמות שונות' : ''}) — החלפה בקליק:` : `Burst alternatives (${p.bm.length} shots${p.bxc ? ' · cross-camera' : ''}) — 1-click switch:`}</b>
+        <div class="cands" id="burst-cands"></div></div>`
+    : '';
+
   document.getElementById('lbin').innerHTML = `
     <div class="cmp"><img src="${src(n)}" alt="before"><img src="${src(n)}" alt="after" style="filter:${filt(p.t)}"></div>
     <div class="meta">
-      <h3>Photo #${p.n}</h3>
-      <p>${status}</p>
-      <p><b>${p.pl}</b> · ${p.d}</p>
+      <h3>Photo #${p.n}${p.ac ? ` <small class="muted">(${escAttr(p.ac)})</small>` : ''}</h3>
+      <p>${status}${gpLine}</p>
+      <p><b>${p.pl}</b> · ${p.d}${p.tm ? ' ' + p.tm : ''}</p>
       <p>${p.s}</p>
       ${p.k ? '' : `<p><b>Why out:</b> ${p.r}</p>`}${p.note ? `<p><b>Note:</b> ${p.note}</p>` : ''}
       ${p.fr ? `<p><b>Frame:</b> ${p.fr}</p>` : ''}
       <p><b>Tuning:</b> ${p.tt}</p>
       ${p.acrop ? `<p><b>Crop:</b> ${isHebrew ? 'חיתוך מאושר' : 'Approved crop'} [${p.acrop.box.join(', ')}]${p.acrop.reason ? ' — ' + escAttr(p.acrop.reason) : ''}</p>` : ''}
       ${p.scrop ? `<p><b>${isHebrew ? 'הצעת חיתוך אופציונלית:' : 'Optional suggested crop:'}</b> ${escAttr(p.scrop.reason || '')} <button type="button" id="bcrop" style="background:${getCropDecision(n) === 'approve' ? '#15803d' : '#4f46e5'};color:#fff;margin-inline-start:6px">${cropChipLabel(getCropDecision(n))} · ${isHebrew ? 'לפני / אחרי' : 'Before / After'}</button></p>` : ''}
-      <p class="muted">Reviewer hint: ${p.fx || 'none'} · quality ${p.q}/5 · ratio ${p.ar}</p>
+      <p class="muted">Reviewer hint: ${p.fx || 'none'} · quality ${p.q}/5 · ratio ${p.ar}${p.mp ? ` · ${p.mp} MP` : ''}</p>
       <p class="he muted">${S[p.sec] ? S[p.sec].he : ''}</p>
       <div class="actions">
         ${actHtml}
+        ${burstBtnHtml}
         <button id="bzoom" style="background:#2563eb;color:#fff">${isHebrew ? '🔍 הגדל תמונה (איכות מקסימלית)' : '🔍 Enlarge high-res'}</button>
         <button id="bc">Close</button>
       </div>
+      ${burstPickHtml}
       ${p.k ? `<div class="pick"><b>Replace with:</b> <span class="muted">click a photo from this place, or type a number</span>
         <div class="cands" id="cands"></div>
         <div class="actions"><input type="search" id="bw" placeholder="Photo #" value="${m && m.kind === 'replace' && m.with ? m.with : ''}" style="width:110px"><button id="more">More from nearby places</button>${m && m.kind === 'replace' && m.with ? '<button id="nowith">No replacement</button>' : ''}</div></div>
@@ -538,14 +687,38 @@ function show(n) {
   if (document.getElementById('bcrop')) {
     document.getElementById('bcrop').onclick = () => { lb.classList.remove('show'); openCropModal(n); };
   }
+  if (document.getElementById('bburst')) {
+    document.getElementById('bburst').onclick = () => { lb.classList.remove('show'); openBurstModal(n); };
+  }
+  if (hasBurst && document.getElementById('burst-cands')) {
+    document.getElementById('burst-cands').innerHTML = p.bm.map(id => {
+      const bp = D[String(id)];
+      if (!bp) return '';
+      const isPicked = String(id) === String(burstPicked);
+      return `<div class="cand ${isPicked ? 'sel' : ''}" data-b="${id}" title="${escAttr(bp.s || '')}">
+        <img src="${src(id)}" alt="#${id}" style="--f:${filt(bp.t)}">
+        <i>${id}</i>
+        ${bp.gs ? `<span class="cand-star">${gpStarSym(bp.gsb)}</span>` : ''}
+        <em>${isPicked ? (isHebrew ? 'נבחר ✓' : 'active ✓') : (bp.ac || (bp.mp ? bp.mp + 'MP' : ''))}</em>
+      </div>`;
+    }).join('');
+    document.querySelectorAll('#burst-cands .cand').forEach(c => {
+      c.onclick = () => {
+        pickBurstAlt(burstAnchor, c.dataset.b);
+        show(n);
+      };
+    });
+  }
 
   if (p.k) {
     const setWith = w => { M[n] = { ...(M[n] || {}), kind: 'replace', with: w ? String(w) : '', note: (M[n] && M[n].note) || '' }; save(); show(n); };
     const secs = Object.keys(S).sort(); const si = secs.indexOf(p.sec);
     const fill = wide => {
       const near = wide ? secs.slice(Math.max(0, si - 1), si + 2) : [p.sec];
-      const list = Object.values(D).filter(x => near.includes(x.sec) && String(x.n) !== n && (!x.k || wide)).sort((a, b) => (a.k - b.k) || (b.sc - a.sc) || (a.o - b.o));
-      document.getElementById('cands').innerHTML = list.map(x => `<div class="cand ${m && m.with == x.n ? 'sel' : ''} ${x.k ? 'inalb' : ''}" data-w="${x.n}" title="${escAttr(x.s)}"><img src="${src(x.n)}" alt="#${x.n}" style="--f:${filt(x.t)}"><i>${x.n}</i>${x.k ? '<em>in album</em>' : x.sc ? '<em>cut</em>' : ''}</div>`).join('') || '<span class="muted">No other photos from this place — try "More from nearby places" or type a number.</span>';
+      const list = Object.values(D)
+        .filter(x => near.includes(x.sec) && String(x.n) !== n && (!x.k || wide))
+        .sort((a, b) => (a.k - b.k) || (!!b.gs - !!a.gs) || (b.sc - a.sc) || (a.o - b.o));
+      document.getElementById('cands').innerHTML = list.map(x => `<div class="cand ${m && m.with == x.n ? 'sel' : ''} ${x.k ? 'inalb' : ''}" data-w="${x.n}" title="${escAttr(x.s)}"><img src="${src(x.n)}" alt="#${x.n}" style="--f:${filt(x.t)}"><i>${x.n}</i>${x.gs ? `<span class="cand-star">${gpStarSym(x.gsb)}</span>` : ''}${x.k ? '<em>in album</em>' : x.sc ? '<em>cut</em>' : ''}</div>`).join('') || '<span class="muted">No other photos from this place — try "More from nearby places" or type a number.</span>';
       document.querySelectorAll('#cands .cand').forEach(c => c.onclick = () => setWith(c.dataset.w));
     };
     fill(false);
@@ -577,8 +750,8 @@ function zoomPhoto(n) {
   currentZoomN = n;
   const p = D[n];
 
-  document.getElementById('photolb-n').textContent = '#' + p.n;
-  document.getElementById('photolb-date').textContent = p.d + ' · ' + p.pl + (S[p.sec] ? ' (' + (isHebrew ? S[p.sec].he : (S[p.sec].en || S[p.sec].he)) + ')' : '');
+  document.getElementById('photolb-n').textContent = '#' + p.n + (p.gs ? ' ' + gpStarSym(p.gsb) : '');
+  document.getElementById('photolb-date').textContent = p.d + ' · ' + p.pl + (S[p.sec] ? ' (' + (isHebrew ? S[p.sec].he : (S[p.sec].en || S[p.sec].he)) + ')' : '') + (p.ac ? ' · ' + p.ac : '');
 
   const tag = document.getElementById('photolb-tag');
   tag.className = 'photolb-tag ' + (p.k ? 'k' : 'o');
@@ -587,6 +760,7 @@ function zoomPhoto(n) {
     : (p.sc ? (isHebrew ? 'נחתך מחוסר מקום' : 'Cut for space') : (isHebrew ? 'מחוץ לאלבום' : 'Out of album'));
 
   let desc = p.s || '';
+  if (p.gs) desc += isHebrew ? ` · ★ מועדף בגוגל` : ` · ★ GP Starred`;
   if (!p.k && p.r) desc += isHebrew ? ` — סיבה: ${p.r}` : ` — Why: ${p.r}`;
   if (p.note) desc += isHebrew ? ` | הערה: ${p.note}` : ` | Note: ${p.note}`;
   document.getElementById('photolb-desc').textContent = desc;
@@ -637,6 +811,9 @@ function updateZoomActions(n) {
   const cropBtnHtml = p.scrop
     ? `<button type="button" class="photolb-btn btn-crop ${getCropDecision(n) === 'approve' ? 'approved btn-active' : ''}" id="z-crop">${cropChipLabel(getCropDecision(n))}</button>`
     : '';
+  const burstBtnHtml = (Array.isArray(p.bm) && p.bm.length >= 2)
+    ? `<button type="button" class="photolb-btn" id="z-burst" style="background:#0f766e;color:#fff">⧉ ${isHebrew ? `חלופות רצף (${p.bm.length})` : `Burst (${p.bm.length})`}</button>`
+    : '';
 
   if (p.k) {
     const isRep = m && m.kind === 'replace';
@@ -648,6 +825,7 @@ function updateZoomActions(n) {
       <button type="button" class="photolb-btn btn-question ${isQ ? 'btn-active' : ''}" id="z-q">
         ${isQ ? (isHebrew ? '✓ מסומן בסימן שאלה (?)' : '✓ Marked with ?') : (isHebrew ? '? סמן בסימן שאלה' : '? Mark with question mark')}
       </button>
+      ${burstBtnHtml}
       ${cropBtnHtml}
     `;
     document.getElementById('z-rep').onclick = () => toggle(n, 'replace');
@@ -662,6 +840,7 @@ function updateZoomActions(n) {
       <button type="button" class="photolb-btn btn-star ${isStar ? 'btn-active' : ''}" id="z-star">
         ${isStar ? (isHebrew ? '★ מסומן בכוכב' : '★ Starred') : (isHebrew ? '★ סמן בכוכב' : '★ Star photo')}
       </button>
+      ${burstBtnHtml}
       ${cropBtnHtml}
     `;
     document.getElementById('z-add').onclick = () => toggle(n, 'add');
@@ -669,6 +848,9 @@ function updateZoomActions(n) {
   }
   if (document.getElementById('z-crop')) {
     document.getElementById('z-crop').onclick = () => { closeZoom(); openCropModal(n); };
+  }
+  if (document.getElementById('z-burst')) {
+    document.getElementById('z-burst').onclick = () => { closeZoom(); openBurstModal(n); };
   }
 }
 
@@ -693,6 +875,100 @@ document.getElementById('photolb-close').onclick = closeZoom;
 document.getElementById('photolb-prev').onclick = prevZoom;
 document.getElementById('photolb-next').onclick = nextZoom;
 photolb.onclick = e => { if (e.target === photolb) closeZoom(); };
+
+// 1-Click Burst Alternatives Switcher Modal (#burstlb)
+const burstlb = document.getElementById('burstlb');
+let currentBurstAnchor = null;
+
+function openBurstModal(n) {
+  const anchor = getBurstAnchor(n);
+  if (!anchor || !burstlb) return;
+  currentBurstAnchor = anchor;
+  renderBurstModal(anchor);
+  burstlb.classList.add('show');
+}
+
+function renderBurstModal(anchorN) {
+  if (!burstlb) return;
+  anchorN = String(anchorN);
+  const p = D[anchorN];
+  if (!p || !Array.isArray(p.bm) || p.bm.length < 2) return;
+  const picked = getBurstPicked(anchorN);
+  const isAfter = document.body.classList.contains('after');
+  const pgTxt = p.pg ? (isHebrew ? `עמוד ${p.pg}` : `Page ${p.pg}`) : (isHebrew ? 'מחוץ לאלבום' : 'Outside album');
+  const xcTxt = p.bxc ? (isHebrew ? ' · מצלמות / טלפונים שונים' : ' · cross-camera burst') : '';
+
+  document.getElementById('burstlb-title').textContent = isHebrew
+    ? `⧉ חלופות מרצף צילומים · #${p.n} (${pgTxt})`
+    : `⧉ Burst alternatives · #${p.n} (${pgTxt})`;
+  document.getElementById('burstlb-sub').textContent = isHebrew
+    ? `${p.pl} · ${p.bm.length} צילומים דומים${xcTxt} · קליק אחד מחליף את התמונה באלבום`
+    : `${p.pl} · ${p.bm.length} similar shots${xcTxt} · click any shot to switch immediately`;
+
+  const revBtn = document.getElementById('burstlb-revert');
+  if (revBtn) {
+    revBtn.style.display = (p.k && picked !== anchorN) ? '' : 'none';
+    revBtn.onclick = () => pickBurstAlt(anchorN, anchorN);
+  }
+
+  const gridEl = document.getElementById('burstlb-grid');
+  gridEl.innerHTML = p.bm.map(id => {
+    const bp = D[String(id)];
+    if (!bp) return '';
+    const isCurrent = p.k ? (String(id) === String(picked)) : !!(M[String(id)] && M[String(id)].kind === 'add');
+    const isOrig = String(id) === anchorN;
+    const metaPills = [
+      bp.ac ? `<span class="burst-card-pill">👤 ${escAttr(bp.ac)}</span>` : '',
+      bp.mp ? `<span class="burst-card-pill">${bp.mp} MP</span>` : '',
+      bp.sh ? `<span class="burst-card-pill">${isHebrew ? 'חדות' : 'sharp'} ${Math.round(bp.sh)}</span>` : '',
+      bp.tm ? `<span class="burst-card-pill">${bp.tm}</span>` : '',
+      isOrig && p.k ? `<span class="burst-card-pill">${isHebrew ? 'מקורי בדף' : 'current default'}</span>` : '',
+    ].filter(Boolean).join('');
+    const btnLabel = isCurrent
+      ? (isHebrew ? '✓ נבחר לאלבום' : '✓ Selected for album')
+      : (p.k
+        ? (isHebrew ? `בחר את #${id} במקום #${anchorN}` : `Use #${id} instead`)
+        : (isHebrew ? `+ הוסף את #${id} לאלבום` : `+ Add #${id} to album`));
+
+    return `
+      <div class="burst-card ${isCurrent ? 'active' : ''}" data-alt="${id}">
+        <div class="burst-card-img" data-zoom="${id}">
+          <img src="${src(id)}" alt="#${id}" style="filter:${isAfter ? filt(bp.t) : 'none'}">
+          <span class="burst-card-num">#${id}</span>
+          ${bp.gs ? `<span class="burst-card-star" title="${escAttr(gpStarTooltip(bp.gsb))}">${gpStarSym(bp.gsb)} GP</span>` : ''}
+          <button type="button" class="burst-card-zoom" data-zoom="${id}" title="${isHebrew ? 'הגדל לבדיקת פנים ועיניים 🔍' : 'Zoom to check faces/eyes 🔍'}">🔍</button>
+        </div>
+        <div class="burst-card-body">
+          <div class="burst-card-meta">${metaPills}</div>
+          <button type="button" class="burst-card-pick" data-pick="${id}">${btnLabel}</button>
+        </div>
+      </div>`;
+  }).join('');
+
+  gridEl.querySelectorAll('.burst-card-pick').forEach(btn => {
+    btn.onclick = () => pickBurstAlt(anchorN, btn.dataset.pick);
+  });
+  gridEl.querySelectorAll('.burst-card-img, .burst-card-zoom').forEach(el => {
+    el.onclick = e => {
+      e.stopPropagation();
+      const targetId = el.dataset.zoom;
+      if (targetId) zoomPhoto(targetId);
+    };
+  });
+}
+
+function closeBurstModal() {
+  if (burstlb) burstlb.classList.remove('show');
+  currentBurstAnchor = null;
+}
+
+if (burstlb) {
+  const bClose = document.getElementById('burstlb-close');
+  if (bClose) bClose.onclick = closeBurstModal;
+  const bDone = document.getElementById('burstlb-done');
+  if (bDone) bDone.onclick = closeBurstModal;
+  burstlb.addEventListener('click', e => { if (e.target === burstlb) closeBurstModal(); });
+}
 
 // Optional Suggested Crop Before / After Modal
 const croplb = document.getElementById('croplb');
@@ -809,6 +1085,8 @@ document.addEventListener('keydown', e => {
     if (e.key === 'Escape') closeZoom();
     else if (e.key === 'ArrowLeft') prevZoom();
     else if (e.key === 'ArrowRight') nextZoom();
+  } else if (burstlb && burstlb.classList.contains('show')) {
+    if (e.key === 'Escape') closeBurstModal();
   } else if (lb.classList.contains('show')) {
     if (e.key === 'Escape') lb.classList.remove('show');
   }
@@ -840,6 +1118,9 @@ if (ba) {
       const aImg = document.getElementById('croplb-after');
       if (bImg) bImg.style.filter = f;
       if (aImg) aImg.style.filter = f;
+    }
+    if (currentBurstAnchor) {
+      renderBurstModal(currentBurstAnchor);
     }
   };
 }
@@ -873,6 +1154,8 @@ function apply() {
     const m = M[c.dataset.n];
     const okm = mode === 'all'
       || (mode === 'keep' && p.k)
+      || (mode === 'gp_star' && !!p.gs)
+      || (mode === 'burst' && Array.isArray(p.bm) && p.bm.length >= 2)
       || (mode === 'out' && !p.k && !p.sc)
       || (mode === 'cut' && p.sc)
       || (mode === 'hero' && p.h)
@@ -880,7 +1163,7 @@ function apply() {
       || (mode === 'star' && m && m.kind === 'star')
       || (mode === 'question' && m && m.kind === 'question')
       || (mode === 'marked' && !!(m && (m.kind || m.note || m.crop || m.crop_note)));
-    const okq = !q || String(p.n) === q || (p.pl + ' ' + p.s + ' ' + p.r + ' ' + ((p.scrop && p.scrop.reason) || '')).toLowerCase().includes(q);
+    const okq = !q || String(p.n) === q || (p.pl + ' ' + p.s + ' ' + p.r + ' ' + (p.ac || '') + ' ' + (p.bid || '') + ' ' + ((p.scrop && p.scrop.reason) || '')).toLowerCase().includes(q);
     c.style.display = okm && okq ? '' : 'none';
   });
 }
@@ -897,6 +1180,8 @@ document.getElementById('jump').onchange = e => {
 };
 // --- Video Gallery Logic ---
 let vmode = 'all';
+const hasAnalyzedVids = (typeof V !== 'undefined' && Array.isArray(V)) && V.some(v => v.live !== undefined && v.live !== null);
+let vsortMode = hasAnalyzedVids ? 'liveliness' : 'order';
 const vgrid = document.getElementById('vgrid');
 const videolb = document.getElementById('videolb');
 let currentVidN = null;
@@ -904,7 +1189,16 @@ let currentVidN = null;
 function renderVideoGrid() {
   if (!vgrid || typeof V === 'undefined' || !Array.isArray(V)) return;
   vgrid.innerHTML = '';
-  V.forEach(v => {
+  const ordered = [...V].sort((a, b) => {
+    if (vsortMode === 'liveliness') {
+      const la = (a.live !== undefined && a.live !== null) ? Number(a.live) : -1;
+      const lbv = (b.live !== undefined && b.live !== null) ? Number(b.live) : -1;
+      if (lbv !== la) return lbv - la;
+    }
+    return Number(a.n) - Number(b.n);
+  });
+
+  ordered.forEach(v => {
     const card = document.createElement('div');
     card.className = 'vc' + (v.in_album ? ' in-album' : ' out-album');
     card.dataset.n = v.n;
@@ -914,28 +1208,41 @@ function renderVideoGrid() {
     const playBtn = `<button type="button" class="vc-btn play" title="${isHebrew ? 'צפה בסרטון ↗' : 'Watch video ↗'}">▶</button>`;
 
     const durBadge = v.dur_str ? `<span class="vc-dur">${v.dur_str}</span>` : '';
+    const gpBadge = v.gs ? `<span class="gp-star-badge" title="${escAttr(gpStarTooltip(v.gsb))}">${gpStarSym(v.gsb)} GP</span>` : '';
+    const liveBadge = (v.live !== undefined && v.live !== null)
+      ? `<span class="vc-live-badge ${escAttr(v.tier || 'calm')}" title="${escAttr(v.tier_lbl || '')}">${liveTierIcon(v.tier)} ${Math.round(v.live)}/100</span>`
+      : '';
+    const audioTagsHtml = (Array.isArray(v.atags) && v.atags.length)
+      ? `<div class="vc-tags">${v.atags.map(t => `<span class="vc-tag">${escAttr(t)}</span>`).join('')}</div>`
+      : '';
     const curTitle = getVideoTitle(v.n);
+    const sugChipHtml = v.sug_title
+      ? `<button type="button" class="vc-sug-chip" data-n="${v.n}" style="display:${curTitle.trim() === v.sug_title.trim() ? 'none' : 'inline-flex'}" title="${isHebrew ? 'לחץ כדי להשתמש בכותרת המוצעת' : 'Click to apply suggested QR title'}">💡 ${isHebrew ? 'הצעה:' : 'Suggest:'} "${escAttr(v.sug_title)}"</button>`
+      : '';
     const statusBadge = v.in_album
       ? `<span class="st k">${isHebrew ? 'באלבום' : 'In album'}${v.page ? ' · ' + (isHebrew ? `עמוד ${v.page}` : `p. ${v.page}`) : ''}<span class="vc-status-title">${curTitle ? ' (' + escAttr(curTitle) + ')' : ''}</span></span>`
       : `<span class="st o">${isHebrew ? 'מחוץ לאלבום' : 'Outside album'}</span>`;
 
     card.innerHTML = `
       <div class="vc-thumb" style="background-image:url(${src(v.n)})">
+        ${gpBadge}
         <span class="vc-play-icon">▶</span>
         ${durBadge}
         <i class="vc-num">${v.n}</i>
         <div class="vc-acts">${starBtn}${qBtn}${playBtn}</div>
       </div>
       <div class="vc-body">
-        <div class="vc-status">${statusBadge} <span class="st m v-mkl"></span></div>
+        <div class="vc-status">${statusBadge} ${liveBadge} <span class="st m v-mkl"></span></div>
         <div class="vc-title"><b>#${v.n} · ${v.pl || ''}</b></div>
         <div class="vc-desc">${v.s || ''}</div>
-        <div class="vc-date muted">${v.d || ''}</div>
+        ${audioTagsHtml}
+        <div class="vc-date muted">${v.d || ''}${v.strip ? (isHebrew ? ' · 🎞️ 6 פריימים' : ' · 🎞️ 6-frame strip') : ''}</div>
         <div class="vc-qr-title-wrap">
           <label class="vc-qr-title-lbl" for="vt-${v.n}">${isHebrew ? 'כותרת ליד ה-QR:' : 'Title next to QR:'}</label>
           <input type="text" class="vc-qr-title" id="vt-${v.n}" data-n="${v.n}" dir="auto"
                  placeholder="${isHebrew ? 'הקלד כותרת שתופיע ליד ה-QR...' : 'Title to print next to QR...'}"
                  value="${escAttr(curTitle)}">
+          ${sugChipHtml}
         </div>
         <div class="vc-foot">
           <a class="vc-watch-link" href="${v.su || v.qr_url || v.u || '#'}" target="_blank" rel="noopener noreferrer">
@@ -950,6 +1257,13 @@ function renderVideoGrid() {
     if (titleInp) {
       titleInp.addEventListener('input', e => {
         setVideoTitle(v.n, e.target.value);
+      });
+    }
+    const sugBtn = card.querySelector('.vc-sug-chip');
+    if (sugBtn) {
+      sugBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        setVideoTitle(v.n, v.sug_title);
       });
     }
 
@@ -1013,9 +1327,61 @@ function openVideoModal(n) {
   videolb.querySelector('#videolb-dur-pill').textContent = v.dur_str || '';
   videolb.querySelector('#videolb-img').src = src(v.n);
 
+  const stripWrap = videolb.querySelector('#videolb-strip-wrap');
+  const stripImg = videolb.querySelector('#videolb-strip');
+  const prevBox = videolb.querySelector('#videolb-preview');
+  const stripData = vStripSrc(v.n);
+  if (stripWrap && stripImg && stripData) {
+    stripImg.src = stripData;
+    stripWrap.style.display = '';
+    if (prevBox) prevBox.style.display = 'none';
+  } else {
+    if (stripWrap) stripWrap.style.display = 'none';
+    if (prevBox) prevBox.style.display = '';
+  }
+
+  const gpEl = videolb.querySelector('#videolb-gpstar');
+  if (gpEl) {
+    if (v.gs) {
+      gpEl.textContent = `${gpStarSym(v.gsb)} ${isHebrew ? 'מועדף בגוגל' : 'GP Starred'}`;
+      gpEl.style.display = '';
+    } else {
+      gpEl.style.display = 'none';
+    }
+  }
+  const liveEl = videolb.querySelector('#videolb-live-pill');
+  if (liveEl) {
+    if (v.live !== undefined && v.live !== null) {
+      liveEl.className = 'videolb-live-pill ' + (v.tier || 'calm');
+      liveEl.textContent = `${liveTierIcon(v.tier)} ${Math.round(v.live)}/100${v.tier_lbl ? ' · ' + v.tier_lbl : ''}`;
+      liveEl.style.display = '';
+    } else {
+      liveEl.style.display = 'none';
+    }
+  }
+
   videolb.querySelector('#videolb-place').textContent = v.pl || '';
   videolb.querySelector('#videolb-scene').textContent = v.s || '';
   videolb.querySelector('#videolb-details').textContent = [v.d, v.dur_str ? (isHebrew ? `משך: ${v.dur_str}` : `Duration: ${v.dur_str}`) : ''].filter(Boolean).join(' · ');
+
+  const tagsEl = videolb.querySelector('#videolb-tags');
+  if (tagsEl) {
+    if (Array.isArray(v.atags) && v.atags.length) {
+      tagsEl.innerHTML = v.atags.map(t => `<span class="vc-tag">${escAttr(t)}</span>`).join('');
+      tagsEl.style.display = 'flex';
+    } else {
+      tagsEl.style.display = 'none';
+    }
+  }
+  const trEl = videolb.querySelector('#videolb-transcript');
+  if (trEl) {
+    if (v.tr) {
+      trEl.textContent = (isHebrew ? 'תמלול שמע: "' : 'Transcript: "') + v.tr + '"';
+      trEl.style.display = '';
+    } else {
+      trEl.style.display = 'none';
+    }
+  }
 
   const openBtn = videolb.querySelector('#videolb-open-btn');
   const watchUrl = v.su || v.qr_url || v.u || '';
@@ -1052,6 +1418,16 @@ function updateVideoModalMarks(n) {
   const titleIn = videolb.querySelector('#videolb-qr-title');
   if (titleIn && document.activeElement !== titleIn && titleIn.value !== curTitle) {
     titleIn.value = curTitle;
+  }
+  const sugChip = videolb.querySelector('#videolb-sug-chip');
+  if (sugChip) {
+    if (v && v.sug_title && curTitle.trim() !== v.sug_title.trim()) {
+      sugChip.textContent = isHebrew ? `💡 החל כותרת מוצעת: "${v.sug_title}"` : `💡 Apply suggested title: "${v.sug_title}"`;
+      sugChip.style.display = 'inline-flex';
+      sugChip.onclick = () => { setVideoTitle(n, v.sug_title); };
+    } else {
+      sugChip.style.display = 'none';
+    }
   }
   const starBtn = videolb.querySelector('#vlb-btn-star');
   const qBtn = videolb.querySelector('#vlb-btn-q');
@@ -1098,11 +1474,14 @@ function applyVideoFilters() {
     const okm = vmode === 'all'
       || (vmode === 'in_album' && v.in_album)
       || (vmode === 'not_in_album' && !v.in_album)
+      || (vmode === 'lively' && (v.tier === 'top' || v.tier === 'lively'))
+      || (vmode === 'gp_star' && !!v.gs)
       || (vmode === 'star' && m && m.kind === 'star')
       || (vmode === 'question' && m && m.kind === 'question')
       || (vmode === 'marked' && !!(m && (m.kind || hasOwn(m, 'qr_title'))));
 
-    const okq = !vq || String(v.n) === vq || (v.pl + ' ' + v.s + ' ' + (v.qr_title || '') + ' ' + curTitle).toLowerCase().includes(vq);
+    const hay = [v.pl, v.s, v.qr_title, curTitle, v.sug_title, v.tr, ...(v.atags || [])].filter(Boolean).join(' ').toLowerCase();
+    const okq = !vq || String(v.n) === vq || hay.includes(vq);
     c.style.display = okm && okq ? '' : 'none';
   });
 }
@@ -1115,6 +1494,18 @@ document.querySelectorAll('button.vf').forEach(b => {
     applyVideoFilters();
   };
 });
+const vsortBtn = document.getElementById('vsort');
+if (vsortBtn) {
+  vsortBtn.onclick = () => {
+    vsortMode = vsortMode === 'liveliness' ? 'order' : 'liveliness';
+    vsortBtn.classList.toggle('on', vsortMode === 'liveliness');
+    vsortBtn.textContent = vsortMode === 'liveliness'
+      ? (isHebrew ? 'מיון: הכי חיים 🔥' : 'Sort: Liveliness 🔥')
+      : (isHebrew ? 'מיון: לפי סדר הטיול 🕒' : 'Sort: Trip order 🕒');
+    renderVideoGrid();
+    refreshMarks();
+  };
+}
 const vqEl = document.getElementById('vq');
 if (vqEl) vqEl.oninput = applyVideoFilters;
 

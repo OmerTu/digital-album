@@ -41,6 +41,10 @@ LOCK_FILE = ""  # e.g. "plan_locked.json": keep the reviewed photo set and full 
 SPREAD_ASPECT = 2.4  # wider than this -> double-page spread
 SUGGESTED_CROPS: dict[int, Any] = {}  # optional per-photo crop proposals (never auto-applied; opt-in via planner chip)
 APPROVED_CROPS: dict[int, Any] = {}  # crops explicitly approved by the user (applied to layout & print originals)
+GP_STARRED: set[int] = set()  # optional manual additions to Google Photos Starred (★) photo numbers
+PROTECT_GP_STARRED = True  # protect Google Photos Starred (★) items from automatic space cuts
+VIDEO_ANALYSIS_FILE = "video_analysis/video_report.json"  # optional output of analyze_videos.py
+
 
 import os, sys  # noqa: E401
 sys.path.insert(0, os.getcwd())
@@ -163,15 +167,79 @@ def norm_crop(val: Any) -> dict[str, Any] | None:
     return {"box": [x0, y0, x1, y1], "reason": reason}
 
 
+def _expand_missing_notes(rows: list[dict[str, Any]], notes: dict[int, dict[str, Any]]) -> None:
+    """Fill notes for pre-review burst alternatives (skipped from review sheets) and any unreviewed items."""
+    for r in rows:
+        n = r["n"]
+        if n in notes:
+            continue
+        rep_n = r.get("burst_best")
+        rep_nt = notes.get(rep_n) if rep_n is not None else None
+        if rep_nt is None and r.get("burst_members"):
+            for m_n in r["burst_members"]:
+                if m_n in notes:
+                    rep_n, rep_nt = m_n, notes[m_n]
+                    break
+        if rep_nt is not None:
+            size = int(r.get("burst_size") or len(r.get("burst_members") or [n]))
+            notes[n] = {
+                "n": n,
+                "place": rep_nt.get("place", "?"),
+                "scene": rep_nt.get("scene", ""),
+                "people": rep_nt.get("people", "none"),
+                "quality": max(1, min(5, int(rep_nt.get("quality", 3)))),
+                "verdict": "out",
+                "reason": f"Burst alternative of #{rep_n} ({size} similar shots — 1-click switch in planner)",
+                "hero": False,
+                "fix": rep_nt.get("fix", "none"),
+            }
+        else:
+            geo_name = (r.get("geo") or {}).get("name", "") if isinstance(r.get("geo"), dict) else ""
+            is_vid = bool(r.get("is_video") or (r.get("video_dur_s") or 0) > 0)
+            notes[n] = {
+                "n": n,
+                "place": geo_name or "?",
+                "scene": r.get("description") or ("Video clip" if is_vid else ""),
+                "people": "none",
+                "quality": 3,
+                "verdict": "out",
+                "reason": "Video clip (QR candidate)" if is_vid else "Not reviewed",
+                "hero": False,
+                "fix": "none",
+            }
+
+
+def _load_video_analysis() -> dict[int, dict[str, Any]]:
+    """Load optional video_analysis/video_report.json keyed by video #."""
+    path = globals().get("VIDEO_ANALYSIS_FILE") or "video_analysis/video_report.json"
+    if not path or not os.path.exists(path):
+        return {}
+    try:
+        doc = json.load(open(path, encoding="utf-8"))
+        return {int(v["n"]): v for v in doc.get("videos", []) if "n" in v}
+    except Exception:
+        return {}
+
+
 def build() -> dict[str, Any]:
     """Build the whole plan."""
     rows, notes = load()
+    _expand_missing_notes(rows, notes)
+    vid_analysis = _load_video_analysis()
     sug_crops = {int(k): v for k, v in (globals().get("SUGGESTED_CROPS") or {}).items() if str(k).lstrip("-").isdigit()}
     app_crops = {int(k): v for k, v in (globals().get("APPROVED_CROPS") or {}).items() if str(k).lstrip("-").isdigit()}
+    cfg_starred = {int(x) for x in (globals().get("GP_STARRED") or set()) if str(x).lstrip("-").isdigit()}
+
     for r in rows:
         r["cts"] = corrected_ts(r)
         nt = notes[r["n"]]
         r.update({k: nt[k] for k in ["place", "scene", "people", "quality", "reason", "fix"]})
+        r["gp_starred"] = bool(r.get("gp_starred") or (r["n"] in cfg_starred))
+        if r["n"] in cfg_starred:
+            by = list(r.get("gp_starred_by") or [])
+            if "config" not in by:
+                by.append("config")
+            r["gp_starred_by"] = by
         r["keep"] = nt["verdict"] == "keep"
         r["hero"] = bool(nt["hero"]) and r["keep"]
         r["orig_w"], r["orig_h"] = r["w"], r["h"]
@@ -189,6 +257,8 @@ def build() -> dict[str, Any]:
         r["aspect"] = max(r["w"], r["h"]) / min(r["w"], r["h"])
         r["tune"] = tuning(r, nt["fix"])
         r["out_reason"] = "" if r["keep"] else nt["reason"]
+        if r["n"] in vid_analysis:
+            r["video_analysis"] = vid_analysis[r["n"]]
     for n, why in INTRO_BRING_BACK.items():
         r = next(x for x in rows if x["n"] == n)
         r["keep"], r["out_reason"], r["note"] = True, "", why
@@ -200,6 +270,43 @@ def build() -> dict[str, Any]:
         by_n0[n]["keep"], by_n0[n]["out_reason"] = False, why
     for n in FORCE_KEEP:
         by_n0[n]["keep"], by_n0[n]["out_reason"] = True, ""
+
+    # Cross-camera & cross-chunk burst exclusivity: if two review chunks both marked shots from the same burst
+    # as "keep", keep the strongest single shot (unless explicitly forced via FORCE_KEEP / REPLACE / INTRO / etc.)
+    explicit_keep = set(FORCE_KEEP) | set(REPLACE.values()) | set(INTRO_PHOTOS) | set(DEPARTURE) | set(INTRO_BRING_BACK)
+    if COVER:
+        explicit_keep.add(COVER)
+    if OPENING_PHOTO:
+        explicit_keep.add(OPENING_PHOTO)
+    burst_groups: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        if r.get("burst_id"):
+            burst_groups.setdefault(str(r["burst_id"]), []).append(r)
+    for bid, members in burst_groups.items():
+        kept_m = [m for m in members if m["keep"]]
+        if len(kept_m) > 1:
+            ranked_m = sorted(
+                kept_m,
+                key=lambda m: (
+                    m["n"] in explicit_keep,
+                    bool(m.get("gp_starred")),
+                    len(m.get("gp_starred_by") or []),
+                    bool(m.get("hero")),
+                    int(m.get("quality") or 0),
+                    float(m.get("burst_score") or 0.0),
+                ),
+                reverse=True,
+            )
+            winner = ranked_m[0]
+            for extra in ranked_m[1:]:
+                if extra["n"] in explicit_keep:
+                    continue
+                extra["keep"] = False
+                extra["hero"] = False
+                extra["out_reason"] = (
+                    f"Burst alternative of #{winner['n']} ({len(members)} similar shots — 1-click switch in planner)"
+                )
+
     for n, why in NOTES.items():
         by_n0[n]["note"] = why
     for a, b in ORDER_BEFORE.items():
@@ -209,6 +316,7 @@ def build() -> dict[str, Any]:
     rows = order_by_scenery(rows)
     for i, r in enumerate(rows):
         r["album_order"] = i + 1
+
 
     def npages(pages: list[dict[str, Any]]) -> int:
         """Pages used so far (a spread photo takes 2)."""
@@ -322,7 +430,17 @@ def build() -> dict[str, Any]:
         r["hero"] = (r["n"] in SPREAD_FORCE or r["n"] in FORCE_HERO) and r["keep"]
 
     def score(r: dict[str, Any]) -> tuple:
-        return (r["n"] in agent_hero, r["quality"], r["people"] == "family group", r["orient"] == "L", r["mp"])
+        star_w = 2 if len(r.get("gp_starred_by") or []) >= 2 else (1 if r.get("gp_starred") else 0)
+        starred_strong = bool(r.get("gp_starred") and r["quality"] >= 4)
+        return (
+            (r["n"] in agent_hero) and bool(r.get("gp_starred")),
+            (r["n"] in agent_hero) or starred_strong,
+            star_w,
+            r["quality"],
+            r["people"] == "family group",
+            r["orient"] == "L",
+            r["mp"],
+        )
 
     def pick_heroes() -> list[dict[str, Any]]:
         for _ in range(60):
@@ -341,8 +459,15 @@ def build() -> dict[str, Any]:
             late = [n for pg in pages[lo + 4:hi + 1] if pg["kind"] == "photos" for n in pg["photos"]]
             win = [n for n in win if n not in NO_HERO] or win
             late = [n for n in late if n not in NO_HERO]
-            pool = [by_n[n] for n in (late or win) if by_n[n]["orient"] == "L" and by_n[n]["quality"] >= 4] or \
-                   [by_n[n] for n in win if by_n[n]["orient"] == "L"] or [by_n[n] for n in win]
+            pool = [by_n[n] for n in (late or win) if by_n[n]["orient"] == "L" and by_n[n]["quality"] >= 4]
+            # Include strong Google Photos Starred landscape candidates across the full window so they aren't missed
+            for n in win:
+                cand = by_n[n]
+                if cand.get("gp_starred") and cand["orient"] == "L" and cand["quality"] >= 4 and cand not in pool:
+                    pool.append(cand)
+            pool = pool or [by_n[n] for n in win if by_n[n]["orient"] == "L"] or [by_n[n] for n in win]
+            if not pool:
+                return pages
             best = max(pool, key=score)
             best["hero"] = True
             best["promoted"] = best["n"] not in agent_hero
@@ -372,16 +497,44 @@ def build() -> dict[str, Any]:
         print("locked to", LOCK_FILE)
     else:
         removed = 0
+        warned_star_cut = False
+        protect_stars = bool(globals().get("PROTECT_GP_STARRED", True))
         pages = pick_heroes()
         while len(pages) > BOOK_MAX_PAGES:
             counts: dict[str, int] = {}
             for r in rows:
                 if r["keep"]:
                     counts[r["sec"]] = counts.get(r["sec"], 0) + 1
-            pool = [r for r in rows if r["keep"] and not r["hero"] and r["n"] not in INTRO_PHOTOS and r["n"] not in DEPARTURE and r["n"] != COVER and r["n"] not in FORCE_KEEP
-                    and counts[r["sec"]] > 3]
-            for _ in range(3):
-                victim = min(pool, key=lambda r: (r["quality"], r["people"] != "none", -counts[r["sec"]], r["sharp"]))
+            base_pool = [
+                r for r in rows
+                if r["keep"] and not r["hero"] and r["n"] not in INTRO_PHOTOS and r["n"] not in DEPARTURE
+                and r["n"] != COVER and r["n"] not in FORCE_KEEP and counts[r["sec"]] > 3
+            ]
+            if not base_pool:
+                base_pool = [
+                    r for r in rows
+                    if r["keep"] and not r["hero"] and r["n"] not in INTRO_PHOTOS and r["n"] not in DEPARTURE
+                    and r["n"] != COVER and r["n"] not in FORCE_KEEP
+                ]
+            if not base_pool:
+                break
+            non_star = [r for r in base_pool if not r.get("gp_starred")] if protect_stars else base_pool
+            pool = non_star if non_star else base_pool
+            if protect_stars and not non_star and not warned_star_cut:
+                print("WARNING: non-starred cut pool exhausted — cutting lowest-ranked ★ GP Starred photos to meet BOOK_MAX_PAGES")
+                warned_star_cut = True
+            for _ in range(min(3, len(pool))):
+                victim = min(
+                    pool,
+                    key=lambda r: (
+                        int(bool(r.get("gp_starred"))),
+                        len(r.get("gp_starred_by") or []),
+                        r["quality"],
+                        r["people"] != "none",
+                        -counts[r["sec"]],
+                        r["sharp"],
+                    ),
+                )
                 victim["keep"] = False
                 victim["space_cut"] = True
                 victim["out_reason"] = "Cut to fit the page limit – weaker than similar photos of this place (easy to add back)"
@@ -393,9 +546,12 @@ def build() -> dict[str, Any]:
                 r.pop("promoted", None)
             pages = pick_heroes()
 
-        # Lupa desktop software adds pages in steps of 4: fill up to BOOK_MAX_PAGES by bringing back the best cut photos
+        # Fill up to target_pages (steps of BOOK_PAGE_STEP) by bringing back ★ GP Starred first, then best cut photos
         restored = 0
-        for r in sorted([r for r in rows if r.get("space_cut")], key=lambda r: (-r["quality"], r["people"] == "none")):
+        for r in sorted(
+            [r for r in rows if r.get("space_cut")],
+            key=lambda r: (not bool(r.get("gp_starred")), -len(r.get("gp_starred_by") or []), -r["quality"], r["people"] == "none"),
+        ):
             if len(pages) >= target_pages(len(pages)):
                 break
             r["keep"], r["space_cut"], r["out_reason"] = True, False, ""
@@ -408,9 +564,26 @@ def build() -> dict[str, Any]:
                 removed -= 1
                 restored += 1
         pages2 = pick_heroes()
-        while len(pages2) > BOOK_MAX_PAGES:  # new hero pages pushed us over: drop the weakest kept photo
-            pool = [r for r in rows if r["keep"] and not r["hero"] and r["n"] not in INTRO_PHOTOS and r["n"] not in DEPARTURE and r["n"] != COVER and r["n"] not in FORCE_KEEP]
-            v = min(pool, key=lambda r: (r["quality"], r["people"] != "none", r["sharp"]))
+        while len(pages2) > BOOK_MAX_PAGES:  # new hero pages pushed us over: drop the weakest non-starred kept photo first
+            base_pool = [
+                r for r in rows
+                if r["keep"] and not r["hero"] and r["n"] not in INTRO_PHOTOS and r["n"] not in DEPARTURE
+                and r["n"] != COVER and r["n"] not in FORCE_KEEP
+            ]
+            if not base_pool:
+                break
+            non_star = [r for r in base_pool if not r.get("gp_starred")] if protect_stars else base_pool
+            pool = non_star if non_star else base_pool
+            v = min(
+                pool,
+                key=lambda r: (
+                    int(bool(r.get("gp_starred"))),
+                    len(r.get("gp_starred_by") or []),
+                    r["quality"],
+                    r["people"] != "none",
+                    r["sharp"],
+                ),
+            )
             v["keep"], v["space_cut"] = False, True
             v["out_reason"] = "Cut to fit the page limit – weaker than similar photos of this place (easy to add back)"
             removed += 1
@@ -440,13 +613,20 @@ def build() -> dict[str, Any]:
     return {"sections": SEC, "pages": pages, "photos": rows, "space_cut": removed}
 
 
-
 if __name__ == "__main__":
     plan = build()
     json.dump(plan, open("plan.json", "w"), ensure_ascii=False, indent=1)
     ph, pg = plan["photos"], plan["pages"]
     keep = [p for p in ph if p["keep"]]
     print("pages", len(pg), "keep", len(keep), "out", len(ph) - len(keep), "space cut", plan["space_cut"])
+    gp_stars = [p for p in ph if p.get("gp_starred") and not p.get("is_video")]
+    if gp_stars:
+        stars_kept = [p for p in gp_stars if p["keep"]]
+        stars_hero = [p for p in stars_kept if p.get("hero")]
+        print(f"★ GP starred photos: {len(stars_kept)}/{len(gp_stars)} kept ({len(stars_hero)} heroes)")
+    burst_ids = {p["burst_id"] for p in ph if p.get("burst_id")}
+    if burst_ids:
+        print(f"burst clusters: {len(burst_ids)} (1-click alternatives enabled in planner)")
     kinds: dict[str, int] = {}
     for p in pg:
         kinds[p["kind"]] = kinds.get(p["kind"], 0) + 1
@@ -459,3 +639,4 @@ if __name__ == "__main__":
             last = p["no"]
     print("hero gaps", gaps)
     print("promoted", [p["n"] for p in ph if p.get("promoted")])
+
